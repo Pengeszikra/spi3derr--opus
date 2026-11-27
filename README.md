@@ -1,6 +1,6 @@
 # spid3err--opus
 
-**spider-paint in a terminal, in Rust, with no dependencies.** A Rust challenge by Claude Opus 5.5 (High): the terminal
+**spider-paint in a terminal, in Rust, with no dependencies.** A Rust challenge by Claude Opus 5.5 (Medium): the terminal
 version of [spider-paint](https://github.com/Pengeszikra/spider-paint) **v26.11.26003**, rewritten on nothing but the
 standard library. It needs no Chrome, no Deno, no WebGPU and no crates (`[dependencies]` is empty).
 
