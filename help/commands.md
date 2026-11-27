@@ -1,0 +1,26 @@
+# Commands (Enter, then /)
+
+**Enter** opens the box on the bottom line. A plain word targets the object (or star) whose name holds it; a text
+starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lines (kept in `~/.spid3err_history`).
+
+| Command | Action |
+|---|---|
+| `/l name`, `/load name` | Load a scene: a built-in one (part of the name is enough) or a `.3draft` / `.scene.json` file. `/l` alone lists them |
+| `/merge name` | Add a scene's objects to this one |
+| `/new [name]` | An empty scene |
+| `/w [file]`, `/save` | Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`) |
+| `/ls` | The objects' names |
+| `/fit`, `/reset` | The whole scene in view |
+| `/view front` | back, left, right, top, bottom, iso: look at the target (or the scene) from there |
+| `/rot deg [x\|y\|z] [foot\|centre\|own]` | Turn the selection (see [Turning things](rotate.md)) |
+| `/mat name [#rrggbb]` | Choose a material, recolour it, or make a new one |
+| `/fov deg`, `/zoom n` | The field of view |
+| `/outline [on\|off]` | The edge lines |
+| `/store …`, `/keep name #tag` | The [store](store.md) |
+| `/md file` | Show a markdown (or code) file in the help panel |
+| `/help [word]` | This help; with a word: where it is first said |
+| `/q` | Quit (Ctrl+C too) |
+
+## Built-in scenes
+
+bridge · globe · human · betterman · mechanics · station-screen · service-droid · command-bridge · tr74 · ex27 · stars
