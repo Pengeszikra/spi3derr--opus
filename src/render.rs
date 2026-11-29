@@ -2,9 +2,15 @@
 // with a key light from the upper left of the eye, glass and see-through objects blended over, a dark outline at the
 // silhouette and at folds (the terminal's stand-in for the GPU's light play), and a sky drawn as points. The picture is
 // drawn `ss` times finer and averaged down, then shown two pixels a character cell (▀: upper pixel on the lower).
+//
+// The pixels are filled by 3Draft's rasterizer (kernel/raster.hexaw, turned into Rust by hexawer: src/kernel): the solid
+// faces with a depth test, then the see-through ones from far to near, blended over what is behind them. The depth it
+// interpolates is -1/z (linear on the screen, so perspective-correct). SPID3ERR_SOFT=1 draws with the earlier closures.
 use crate::math::*;
 use crate::scene::{Material, Scene, SkyPoint};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub const GROUND: [u8; 3] = [17, 17, 15];
 
@@ -145,6 +151,20 @@ fn surface(face: &crate::mesh::Face, pal: &HashMap<String, Material>) -> ([u8; 3
 
 /// Draw the scene's meshes into `img` (already sized, `ss` times the cell pixels).
 pub fn draw_scene(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image) {
+    static SOFT: OnceLock<bool> = OnceLock::new();
+    draw_scene_with(scene, cam, look, img, !*SOFT.get_or_init(|| std::env::var_os("SPID3ERR_SOFT").is_some()));
+}
+
+/// One face's triangles for the kernel (screen x, y and -1/z), with its colour and alpha byte.
+struct Glass {
+    z: f64,
+    tris: Vec<Tri>,
+    c: [u8; 3],
+    a: u8,
+}
+
+/// `kernel`: fill the pixels with the HEXAW rasterizer (else with the closures of this file).
+pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image, kernel: bool) {
     let (w, h) = (img.w, img.h);
     let pal = scene.palette_map();
     let to_eye = mul(cam.f, -1.0);
@@ -152,6 +172,9 @@ pub fn draw_scene(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image) {
     let mut normals: Vec<Vec<V3>> = Vec::with_capacity(scene.objects.len());
     // (object, face, colour, alpha, view points) of the see-through faces, drawn after the solid ones
     let mut late: Vec<(usize, usize, [u8; 3], f64, Vec<V3>)> = vec![];
+    // for the kernel: the solid triangles and the faces they belong to
+    let mut solid: Vec<(Tri, u32, i32)> = vec![];
+    let mut faces: Vec<(i32, i32)> = vec![];
     for (oi, o) in scene.objects.iter().enumerate() {
         let mut ns = Vec::with_capacity(o.mesh.faces.len());
         if look.hidden.get(oi).copied().unwrap_or(false) {
@@ -181,14 +204,21 @@ pub fn draw_scene(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image) {
                 late.push((oi, fi, c, if o.ghost { 0.3 } else { alpha.max(0.15) }, view));
                 continue;
             }
-            fill_solid(img, cam, &view, c, oi as i32, fi as i32);
+            if kernel {
+                let id = faces.len() as i32;
+                faces.push((oi as i32, fi as i32));
+                let rgba = c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16 | 0xff00_0000;
+                for t in tris(cam, &view) {
+                    solid.push((t, rgba, id));
+                }
+            } else {
+                fill_solid(img, cam, &view, c, oi as i32, fi as i32);
+            }
         }
         normals.push(ns);
     }
-    // the see-through faces: blended, they do not hide what is behind them from the pointer
-    for (_, _, c, a, view) in &late {
-        blend_poly(img, cam, view, *c, *a);
-    }
+    // the ghost brush (the store's model before it is put down): see-through on top
+    let mut ghost: Vec<([u8; 3], f64, Vec<V3>)> = vec![];
     if let Some(g) = &look.ghost {
         for f in &g.faces {
             let world: Vec<V3> = f.v.iter().map(|&i| g.positions[i as usize]).collect();
@@ -200,12 +230,108 @@ pub fn draw_scene(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image) {
             let nn = if dot(n, sub(cam.eye, crate::mesh::center_of(&world))) < 0.0 { mul(n, -1.0) } else { n };
             let c = shade_of(rgb, nn, light, emit, 1);
             let view: Vec<V3> = world.iter().map(|p| cam.to_view(*p)).collect();
-            blend_poly(img, cam, &view, c, 0.55);
+            ghost.push((c, 0.55, view));
+        }
+    }
+    if kernel {
+        // the see-through faces from far to near (by their mean depth), each face's triangles together
+        let mut glass: Vec<Glass> = late
+            .iter()
+            .map(|(_, _, c, a, view)| (*c, *a, view))
+            .chain(ghost.iter().map(|(c, a, view)| (*c, *a, view)))
+            .map(|(c, a, view)| Glass { z: view.iter().map(|p| p[2]).sum::<f64>() / view.len() as f64, tris: tris(cam, view), c, a: (a * 255.0).round().clamp(1.0, 254.0) as u8 })
+            .collect();
+        glass.sort_by(|p, q| q.z.total_cmp(&p.z));
+        kernel_fill(img, &solid, &glass, &faces);
+    } else {
+        // the see-through faces: blended, they do not hide what is behind them from the pointer
+        for (_, _, c, a, view) in &late {
+            blend_poly(img, cam, view, *c, *a);
+        }
+        for (c, a, view) in &ghost {
+            blend_poly(img, cam, view, *c, *a);
         }
     }
     if look.outline {
         outline(img, &normals, scene.bounds().radius, w, h);
     }
+}
+
+thread_local! {
+    /// the rasterizer's memory, kept between frames
+    static RASTER: RefCell<crate::kernel::raster::Raster> = RefCell::new(crate::kernel::raster::Raster::new());
+}
+
+const LIST: usize = 64; // the triangles start here, 80 bytes each
+
+fn put_tri(mem: &mut [u8], at: usize, t: &Tri, rgba: u32, id: i32) {
+    let mut o = at;
+    for (x, y, z) in t.p {
+        for v in [x, y, -1.0 / z] {
+            mem[o..o + 8].copy_from_slice(&v.to_le_bytes());
+            o += 8;
+        }
+    }
+    mem[at + 72..at + 76].copy_from_slice(&rgba.to_le_bytes());
+    mem[at + 76..at + 80].copy_from_slice(&id.to_le_bytes());
+}
+
+/// The kernel's two passes over the picture as it is (the background and the sky already in it): the solid triangles
+/// (they write the depth and the face seen), then the glass, far to near (blended; the pointer still sees through it,
+/// so its ids go to a scratch buffer).
+fn kernel_fill(img: &mut Image, solid: &[(Tri, u32, i32)], glass: &[Glass], faces: &[(i32, i32)]) {
+    let (w, h) = (img.w, img.h);
+    let n = w * h;
+    let glass_tris: usize = glass.iter().map(|g| g.tris.len()).sum();
+    let cap = solid.len().max(glass_tris);
+    let color = (LIST + cap * 80 + 7) & !7;
+    let depth = color + ((n * 4 + 7) & !7);
+    let ids = depth + n * 8;
+    let scratch = ids + n * 4;
+    let end = scratch + n * 4;
+    RASTER.with(|r| {
+        let mut r = r.borrow_mut();
+        let size = end.div_ceil(65536) * 65536;
+        if r.memory.len() < size {
+            r.memory.resize(size, 0);
+        }
+        let mem = &mut r.memory;
+        for k in 0..n {
+            let c = img.rgb[k];
+            mem[color + k * 4..color + k * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            let z = img.depth[k];
+            let d = if z.is_finite() { -1.0 / z as f64 } else { f64::INFINITY };
+            mem[depth + k * 8..depth + k * 8 + 8].copy_from_slice(&d.to_le_bytes());
+        }
+        mem[ids..end].fill(0xff); // -1: nothing (the sky's ids stay in the image)
+        for (i, (t, rgba, id)) in solid.iter().enumerate() {
+            put_tri(mem, LIST + i * 80, t, *rgba, *id);
+        }
+        r.draw(LIST as i32, solid.len() as i32, w as i32, h as i32, color as i32, depth as i32, ids as i32, 0);
+        let mem = &mut r.memory;
+        let mut i = 0;
+        for g in glass {
+            let rgba = g.c[0] as u32 | (g.c[1] as u32) << 8 | (g.c[2] as u32) << 16 | (g.a as u32) << 24;
+            for t in &g.tris {
+                put_tri(mem, LIST + i * 80, t, rgba, -1);
+                i += 1;
+            }
+        }
+        r.draw(LIST as i32, i as i32, w as i32, h as i32, color as i32, depth as i32, scratch as i32, 0);
+        let mem = &r.memory;
+        for k in 0..n {
+            let p = &mem[color + k * 4..color + k * 4 + 3];
+            img.rgb[k] = [p[0], p[1], p[2]];
+            let id = i32::from_le_bytes(mem[ids + k * 4..ids + k * 4 + 4].try_into().unwrap());
+            if id >= 0 {
+                let (o, f) = faces[id as usize];
+                img.obj[k] = o;
+                img.face[k] = f;
+                let d = f64::from_le_bytes(mem[depth + k * 8..depth + k * 8 + 8].try_into().unwrap());
+                img.depth[k] = (-1.0 / d) as f32;
+            }
+        }
+    });
 }
 
 /// A solid convex polygon given in view space: depth-tested, it writes its colour and its (object, face).
@@ -411,6 +537,67 @@ mod tests {
         assert_eq!(img.at(1, 1).0, -1);
         assert_ne!(img.rgb[20 * 40 + 20], GROUND);
     }
+    /// the same scene through the kernel and through the closures: the same objects seen (the pictures differ only
+    /// where the two rasterizers' edge rules and blending round differently)
+    #[test]
+    fn the_kernel_sees_what_the_closures_see() {
+        let s = Scene::load(concat!(env!("CARGO_MANIFEST_DIR"), "/models/bridge.scene.json")).unwrap();
+        let b = s.bounds();
+        let eye = add(b.center, [b.radius * 1.2, b.radius * 0.8, b.radius * 2.0]);
+        let d = norm(sub(b.center, eye));
+        let cam = Camera::new(eye, d[0].atan2(-d[2]), d[1].asin(), 50.0 * DEG, 160, 100, 0.01);
+        let (mut a, mut k) = (Image::new(160, 100, GROUND), Image::new(160, 100, GROUND));
+        draw_scene_with(&s, &cam, &Look::default(), &mut a, false);
+        draw_scene_with(&s, &cam, &Look::default(), &mut k, true);
+        let same = (0..a.obj.len()).filter(|&i| a.obj[i] == k.obj[i] && a.face[i] == k.face[i]).count();
+        assert!(same as f64 > 0.98 * a.obj.len() as f64, "{same} of {}", a.obj.len());
+        assert!(k.obj.iter().filter(|&&o| o >= 0).count() > 1000);
+    }
+
+    /// glass far to near: two see-through faces, the nearer one drawn last whatever order the scene lists them in
+    #[test]
+    fn glass_is_blended_far_to_near() {
+        let mut s = Scene::empty("t");
+        let mut near = Mesh::cube([2.0, 2.0, 0.01], [0.0, 0.0, 1.0], "glass", "#00ff00");
+        let far = Mesh::cube([2.0, 2.0, 0.01], [0.0, 0.0, 0.0], "glass", "#ff0000");
+        near.faces.iter_mut().for_each(|f| f.mat = None);
+        s.objects.push(Object::new("near", near));
+        s.objects.push(Object::new("far", far));
+        for o in &mut s.objects {
+            o.ghost = true; // (see-through, alpha 0.3)
+        }
+        let cam = Camera::new([0.0, 0.0, 4.0], 0.0, 0.0, 40.0 * DEG, 40, 40, 0.05);
+        let mut img = Image::new(40, 40, [0, 0, 0]);
+        draw_scene_with(&s, &cam, &Look::default(), &mut img, true);
+        let c = img.rgb[20 * 40 + 20];
+        assert!(c[1] > c[0], "the near green is on top: {c:?}");
+    }
+
+    /// `cargo test --release bench -- --ignored --nocapture`: milliseconds a frame, kernel against closures
+    #[test]
+    #[ignore]
+    fn bench() {
+        for name in ["globe", "bridge", "command-bridge", "station-screen", "mechanics"] {
+            let s = Scene::load(&format!("{}/models/{name}.scene.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let b = s.bounds();
+            let eye = add(b.center, [b.radius * 1.2, b.radius * 0.8, b.radius * 2.0]);
+            let d = norm(sub(b.center, eye));
+            let (w, h) = (320, 200); // 160 × 50 cells, twice as fine
+            let cam = Camera::new(eye, d[0].atan2(-d[2]), d[1].asin(), 50.0 * DEG, w, h, 0.01);
+            let mut times = [0.0; 2];
+            for (i, kernel) in [false, true].into_iter().enumerate() {
+                let t = std::time::Instant::now();
+                for _ in 0..40 {
+                    let mut img = Image::new(w, h, GROUND);
+                    draw_scene_with(&s, &cam, &Look { outline: true, ..Default::default() }, &mut img, kernel);
+                }
+                times[i] = t.elapsed().as_secs_f64() * 1000.0 / 40.0;
+            }
+            let faces: usize = s.objects.iter().map(|o| o.mesh.faces.len()).sum();
+            println!("{name:16} {faces:6} faces   closures {:6.2} ms   kernel {:6.2} ms", times[0], times[1]);
+        }
+    }
+
     #[test]
     fn near_clipping_keeps_the_floor() {
         // the eye stands on a big floor: the faces cut by the near plane still cover the lower half

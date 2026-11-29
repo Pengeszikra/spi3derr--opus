@@ -10,6 +10,8 @@ mod app;
 mod edit;
 mod help;
 #[allow(dead_code)]
+mod kernel;
+#[allow(dead_code)]
 mod json;
 mod math;
 #[allow(dead_code)]
