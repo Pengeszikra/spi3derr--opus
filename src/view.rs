@@ -265,12 +265,10 @@ impl App {
             if e.mode == Mode::Faces {
                 look.faces = e.sel.faces.clone();
             }
-        } else {
-            look.picked = self.sel.clone();
-            if self.tool.is_none() {
-                look.lit = self.hover.into_iter().filter(|h| !self.sel.contains(h)).collect();
-            }
         }
+        // (out of Q the objects keep their own colours, as in spider-paint: the selection and the target show as corner
+        // ticks, the pointer as the cursor on the surface. Tinting the object under the pointer repainted the whole globe
+        // each time the pointer crossed from land to sea, and the terminal could not keep up)
         if let Some(s) = self.solo {
             look.hidden = (0..n).map(|i| i != s).collect();
         }

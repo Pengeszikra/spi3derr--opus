@@ -2432,6 +2432,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn hover_bench() {
+        let mut a = app("globe");
+        a.draw(150, 57);
+        a.dolly(0.12);
+        a.dolly(0.12);
+        a.draw(150, 57);
+        let mut prev = Some(a.draw(150, 57));
+        let mut bytes = 0;
+        for x in 20..130 {
+            a.mouse_ev(32 + 3, x + 1, 29, false);
+            let g = a.draw(150, 57);
+            bytes += crate::term::diff(prev.as_ref(), &g).len();
+            prev = Some(g);
+        }
+        eprintln!("pointer across the globe: {} kB written, {} B a move", bytes / 1024, bytes / 110);
+        for x in [20usize, 50, 75, 100, 130] {
+            for y in [10usize, 28, 45] {
+                a.mouse_ev(32 + 3, x + 1, y + 1, false);
+                let t = Instant::now();
+                for _ in 0..5 {
+                    a.dirty = true;
+                    a.draw(150, 57);
+                }
+                eprintln!("x {x:3} y {y:2}: {:.2} ms  hover {:?}", t.elapsed().as_secs_f64() * 200.0, a.hover);
+            }
+        }
+    }
+
+    #[test]
     fn load_with_no_name_lists_the_built_in_and_the_library_scenes() {
         library_fixture();
         let mut a = app("bridge");
