@@ -302,7 +302,7 @@ impl App {
             help_on: false,
             line: Line::Idle,
             hist,
-            outline: true,
+            outline: false, // (as spider-paint's picture: no edge lines; /outline puts them on)
             zen: false,
             solo: None,
             frame: None,
@@ -2379,6 +2379,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("a job did not finish");
+    }
+
+    #[test]
+    fn the_pointer_feels_the_see_through_sea_unless_o_lets_it_through() {
+        let mut a = app("globe");
+        let sea = a.scene.objects.iter().position(|o| o.name == "Ocean").unwrap();
+        a.draw(120, 44);
+        let fr = a.frame.as_ref().unwrap();
+        // a pixel where the sea is the nearest surface
+        let k = (0..fr.img.obj.len()).find(|&k| fr.img.obj[k] == sea as i32).expect("the sea is felt somewhere");
+        let (x, y) = (k % fr.img.w, k / fr.img.w);
+        assert_eq!(a.hit_at(x, y & !1).map(|h| h.0), Some(sea as i32));
+        // the outline is off by default, as in spider-paint's picture
+        assert!(!a.outline);
+        // made a ghost (O): the pointer goes through it to what is behind (or nothing)
+        a.scene.objects[sea].ghost = true;
+        a.draw(120, 44);
+        let fr = a.frame.as_ref().unwrap();
+        assert!(!fr.img.obj.contains(&(sea as i32)));
     }
 
     #[test]

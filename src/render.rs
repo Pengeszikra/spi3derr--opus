@@ -171,7 +171,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     let light = norm(add(add(mul(to_eye, 0.55), mul(cam.r, -0.35)), mul(cam.u, 0.75)));
     let mut normals: Vec<Vec<V3>> = Vec::with_capacity(scene.objects.len());
     // (object, face, colour, alpha, view points) of the see-through faces, drawn after the solid ones
-    let mut late: Vec<(usize, usize, [u8; 3], f64, Vec<V3>)> = vec![];
+    let mut late: Vec<(usize, usize, [u8; 3], f64, Vec<V3>, bool)> = vec![];
     // for the kernel: the solid triangles and the faces they belong to
     let mut solid: Vec<(Tri, u32, i32)> = vec![];
     let mut faces: Vec<(i32, i32)> = vec![];
@@ -201,7 +201,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
             }
             let view: Vec<V3> = world.iter().map(|p| cam.to_view(*p)).collect();
             if alpha < 0.99 || o.ghost {
-                late.push((oi, fi, c, if o.ghost { 0.3 } else { alpha.max(0.15) }, view));
+                late.push((oi, fi, c, if o.ghost { 0.3 } else { alpha.max(0.15) }, view, o.ghost));
                 continue;
             }
             if kernel {
@@ -237,7 +237,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
         // the see-through faces from far to near (by their mean depth), each face's triangles together
         let mut glass: Vec<Glass> = late
             .iter()
-            .map(|(_, _, c, a, view)| (*c, *a, view))
+            .map(|(_, _, c, a, view, _)| (*c, *a, view))
             .chain(ghost.iter().map(|(c, a, view)| (*c, *a, view)))
             .map(|(c, a, view)| Glass { z: view.iter().map(|p| p[2]).sum::<f64>() / view.len() as f64, tris: tris(cam, view), c, a: (a * 255.0).round().clamp(1.0, 254.0) as u8 })
             .collect();
@@ -245,11 +245,28 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
         kernel_fill(img, &solid, &glass, &faces);
     } else {
         // the see-through faces: blended, they do not hide what is behind them from the pointer
-        for (_, _, c, a, view) in &late {
+        for (_, _, c, a, view, _) in &late {
             blend_poly(img, cam, view, *c, *a);
         }
         for (c, a, view) in &ghost {
             blend_poly(img, cam, view, *c, *a);
+        }
+    }
+    // a see-through surface is still a surface: the pointer feels it (the sea over the globe's far side), and the outline
+    // sees it as one; only an object made see-through with O (a ghost) lets the pointer through
+    for (oi, fi, _, _, view, ghost) in &late {
+        if *ghost {
+            continue;
+        }
+        for t in tris(cam, view) {
+            raster_tri(&t, w, h, |x, y, z| {
+                let k = y * w + x;
+                if z < img.depth[k] {
+                    img.depth[k] = z;
+                    img.obj[k] = *oi as i32;
+                    img.face[k] = *fi as i32;
+                }
+            });
         }
     }
     if look.outline {

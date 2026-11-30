@@ -15,7 +15,7 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 | `/rot deg [x\|y\|z] [foot\|centre\|own]` | Turn the selection (see [Turning things](rotate.md)) |
 | `/mat name [#rrggbb]` | Choose a material, recolour it, or make a new one |
 | `/fov deg`, `/zoom n` | The field of view |
-| `/outline [on\|off]` | The edge lines |
+| `/outline [on\|off]` | The edge lines (off at the start, as in spider-paint) |
 | `/store …`, `/keep name #tag` | The [store](store.md) |
 | `/md file` | Show a markdown (or code) file in the help panel |
 | `/help [word]` | This help; with a word: where it is first said |

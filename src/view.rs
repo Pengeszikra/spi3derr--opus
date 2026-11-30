@@ -415,10 +415,40 @@ impl App {
             }
             self.frame = Some(fr);
         }
-        // the cross, until the mouse is used
-        if self.mouse.is_none() && !self.zen {
-            if let Some((x, y)) = self.aim_px() {
-                let fr = self.frame.as_mut().unwrap();
+        // the cursor, as in spider-paint (3Draft's crosshair): a ring and a cross lying on the surface under the pointer (or
+        // the middle), turned to the face; over nothing (or a star) a small cross on the screen
+        if !self.zen {
+            let on = self.aim_hit().filter(|h| h.0 >= 0).and_then(|(o, f, p)| {
+                let ob = self.scene.objects.get(o as usize)?;
+                let face = ob.mesh.faces.get(f as usize)?;
+                let world: Vec<V3> = face.v.iter().map(|&i| ob.mesh.positions[i as usize]).collect();
+                if world.len() < 3 {
+                    return None;
+                }
+                let n = norm(crate::mesh::newell(&world));
+                let t1 = norm(sub(world[1], world[0]));
+                let t2 = norm(cross(n, t1));
+                let away = len(sub(p, cam.eye));
+                let own = ob.mesh.bounds().radius;
+                let r = (self.scene.bounds().radius * 0.07).min(away * 0.03).min((own * 0.5).max(away * 0.004));
+                // a terminal pixel is big: never smaller than 5 of them across the ring's radius, nor bigger than 14
+                let depth = dot(sub(p, cam.eye), cam.f).max(1e-9);
+                let r = r.clamp(5.0 * depth / cam.k, 14.0 * depth / cam.k);
+                Some((p, t1, t2, r))
+            });
+            let plain = if self.mouse.is_none() { self.aim_px() } else { None };
+            let fr = self.frame.as_mut().unwrap();
+            if let Some((p, t1, t2, r)) = on {
+                let at = |a: f64, b: f64| add(p, add(mul(t1, a * r), mul(t2, b * r)));
+                const CURSOR: [u8; 3] = [92, 200, 218];
+                for (a, b) in [((-1.7, 0.0), (-0.4, 0.0)), ((0.4, 0.0), (1.7, 0.0)), ((0.0, -1.7), (0.0, -0.4)), ((0.0, 0.4), (0.0, 1.7))] {
+                    wline(&mut fr.img, &cam, at(a.0, a.1), at(b.0, b.1), CURSOR, false);
+                }
+                for i in 0..32 {
+                    let (u, v) = (i as f64 / 32.0 * std::f64::consts::TAU, (i + 1) as f64 / 32.0 * std::f64::consts::TAU);
+                    wline(&mut fr.img, &cam, at(u.cos(), u.sin()), at(v.cos(), v.sin()), CURSOR, false);
+                }
+            } else if let Some((x, y)) = plain {
                 let (x, y) = (x as i64, y as i64);
                 for d in 1..3 {
                     for (dx, dy) in [(d, 0), (-d, 0), (0, d), (0, -d)] {

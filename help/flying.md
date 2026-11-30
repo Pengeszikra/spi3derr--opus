@@ -22,10 +22,12 @@ it (the line under the picture shows the angular speed, ω), W / S come closer o
 ## The picture
 
 The picture is drawn in software: a depth buffer, a key light from the upper left of the eye, see-through materials
-blended over, a dark line at the silhouette and at folds. It is drawn twice as fine and averaged down, then shown with
+blended over (`/outline` adds a dark line at the silhouette and at folds; off, as in spider-paint). It is drawn twice as fine and averaged down, then shown with
 the `▀` character: its colour is the upper pixel, the cell's colour the lower one.
 
-The **cross** is the pointer (the mouse); before the mouse moves, it is the middle of the picture, drawn as a small `+`.
+The **cross** is the pointer (the mouse); before the mouse moves, it is the middle of the picture. As in spider-paint it
+lies **on the surface** under it, a ring and a cross turned to the face. A see-through surface (the sea of the globe, a
+pane of glass) is felt too: only an object made see-through with **O** lets the pointer through. Over nothing it is a small `+`.
 
 ## A sky
 

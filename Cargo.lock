@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "spid3err-opus"
-version = "26.11.30002"
+version = "26.11.30003"
