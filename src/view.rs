@@ -282,15 +282,17 @@ impl App {
         if w == 0 || h == 0 {
             return;
         }
+        // while the camera moves the picture is drawn once a pixel (twice as many frames); still, twice as fine and averaged
+        let ss = if self.fast { 1 } else { SS };
         let near = (self.unit * 0.005).max(1e-5);
-        let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.cam.fov, w * SS, h * SS, near);
-        let mut big = Image::new(w * SS, h * SS, GROUND);
+        let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.cam.fov, w * ss, h * ss, near);
+        let mut big = Image::new(w * ss, h * ss, GROUND);
         if let Some(sky) = &self.scene.sky {
-            render::draw_sky(&sky.points, &cam, &mut big, SS);
+            render::draw_sky(&sky.points, &cam, &mut big, ss);
         }
         render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
-        let img = render::downsample(&big, SS);
-        let fcam = cam.scaled(1.0 / SS as f64);
+        let img = render::downsample(&big, ss);
+        let fcam = cam.scaled(1.0 / ss as f64);
         self.frame = Some(Frame { img, cam: fcam, x0 });
         self.overlays();
         let fr = self.frame.as_ref().unwrap();

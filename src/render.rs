@@ -5,7 +5,7 @@
 //
 // The pixels are filled by 3Draft's rasterizer (kernel/raster.hexaw, turned into Rust by hexawer: src/kernel): the solid
 // faces with a depth test, then the see-through ones from far to near, blended over what is behind them. The depth it
-// interpolates is -1/z (linear on the screen, so perspective-correct). SPID3ERR_SOFT=1 draws with the earlier closures.
+// interpolates is -1/z (linear on the screen, so perspective-correct). SPID3ERR_KERNEL=1 fills the pixels with the HEXAW rasterizer (the closures are the default: faster here).
 use crate::math::*;
 use crate::scene::{Material, Scene, SkyPoint};
 use std::cell::RefCell;
@@ -151,8 +151,10 @@ fn surface(face: &crate::mesh::Face, pal: &HashMap<String, Material>) -> ([u8; 3
 
 /// Draw the scene's meshes into `img` (already sized, `ss` times the cell pixels).
 pub fn draw_scene(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image) {
-    static SOFT: OnceLock<bool> = OnceLock::new();
-    draw_scene_with(scene, cam, look, img, !*SOFT.get_or_init(|| std::env::var_os("SPID3ERR_SOFT").is_some()));
+    // the closures of this file by default (faster here: no copying into the kernel's memory); SPID3ERR_KERNEL=1 fills the
+    // pixels with the HEXAW rasterizer instead
+    static KERNEL: OnceLock<bool> = OnceLock::new();
+    draw_scene_with(scene, cam, look, img, *KERNEL.get_or_init(|| std::env::var_os("SPID3ERR_KERNEL").is_some()));
 }
 
 /// One face's triangles for the kernel (screen x, y and -1/z), with its colour and alpha byte.
@@ -175,44 +177,91 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     // for the kernel: the solid triangles and the faces they belong to
     let mut solid: Vec<(Tri, u32, i32)> = vec![];
     let mut faces: Vec<(i32, i32)> = vec![];
+    // per object: every point turned into view space and projected once (a point is shared by ~6 triangles)
+    let mut view_pts: Vec<V3> = Vec::new();
+    let mut scr: Vec<(f64, f64, f64)> = Vec::new();
+    // faces of one material follow each other: the palette is looked up once per run
+    let mut last_mat: Option<(Option<&str>, Option<&str>, ([u8; 3], f64, f64))> = None;
+    let (fw, fh) = (w as f64, h as f64);
     for (oi, o) in scene.objects.iter().enumerate() {
         let mut ns = Vec::with_capacity(o.mesh.faces.len());
         if look.hidden.get(oi).copied().unwrap_or(false) {
             normals.push(ns);
             continue;
         }
+        let pos = &o.mesh.positions;
+        view_pts.clear();
+        view_pts.extend(pos.iter().map(|p| cam.to_view(*p)));
+        scr.clear();
+        scr.extend(view_pts.iter().map(|q| (cam.cx + q[0] / q[2] * cam.k, cam.cy - q[1] / q[2] * cam.k, q[2])));
         let dim = look.active.is_some_and(|a| a != oi);
         let mode = if dim { 3 } else if look.picked.contains(&oi) { 2 } else if look.lit.contains(&oi) { 1 } else { 0 };
         for (fi, f) in o.mesh.faces.iter().enumerate() {
-            let world: Vec<V3> = f.v.iter().map(|&i| o.mesh.positions[i as usize]).collect();
-            let n = crate::mesh::newell(&world);
+            let n = newell_of(pos, &f.v);
             ns.push(n);
-            if world.len() < 3 {
+            if f.v.len() < 3 {
                 continue;
             }
-            let mid = crate::mesh::center_of(&world);
-            let facing = dot(n, sub(cam.eye, mid));
+            let all_front = f.v.iter().all(|&i| view_pts[i as usize][2] >= cam.near);
+            if all_front {
+                // wholly off the picture: nothing to draw (and nothing to feel)
+                let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+                for &i in &f.v {
+                    let q = scr[i as usize];
+                    x0 = x0.min(q.0);
+                    x1 = x1.max(q.0);
+                    y0 = y0.min(q.1);
+                    y1 = y1.max(q.1);
+                }
+                if x1 < 0.0 || y1 < 0.0 || x0 > fw || y0 > fh {
+                    continue;
+                }
+            } else if f.v.iter().all(|&i| view_pts[i as usize][2] < cam.near) {
+                continue;
+            }
+            let facing = dot(n, sub(cam.eye, pos[f.v[0] as usize]));
             let nn = if facing < 0.0 { mul(n, -1.0) } else { n }; // (an open shell is seen from both sides)
-            let (rgb, alpha, emit) = surface(f, &pal);
+            let key = (f.mat.as_deref(), f.color.as_deref());
+            let (rgb, alpha, emit) = match last_mat {
+                Some((m, c, v)) if (m, c) == key => v,
+                _ => {
+                    let v = surface(f, &pal);
+                    last_mat = Some((key.0, key.1, v));
+                    v
+                }
+            };
             let sel = look.active == Some(oi) && look.faces.contains(&fi);
             let mut c = shade_of(rgb, nn, light, emit, if sel { 1 } else { mode });
             if sel {
                 c = [c[0] / 2 + 100, c[1] / 2 + 80, c[2] / 3]; // (a selected face: orange)
             }
-            let view: Vec<V3> = world.iter().map(|p| cam.to_view(*p)).collect();
             if alpha < 0.99 || o.ghost {
+                let view: Vec<V3> = f.v.iter().map(|&i| view_pts[i as usize]).collect();
                 late.push((oi, fi, c, if o.ghost { 0.3 } else { alpha.max(0.15) }, view, o.ghost));
                 continue;
             }
+            let id = faces.len() as i32;
             if kernel {
-                let id = faces.len() as i32;
                 faces.push((oi as i32, fi as i32));
-                let rgba = c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16 | 0xff00_0000;
-                for t in tris(cam, &view) {
+            }
+            let rgba = c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16 | 0xff00_0000;
+            let mut emit_tri = |t: Tri| {
+                if kernel {
                     solid.push((t, rgba, id));
+                } else {
+                    fill_tri(img, &t, c, oi as i32, fi as i32);
+                }
+            };
+            if all_front {
+                let a = scr[f.v[0] as usize];
+                for t in 1..f.v.len() - 1 {
+                    emit_tri(Tri { p: [a, scr[f.v[t] as usize], scr[f.v[t + 1] as usize]] });
                 }
             } else {
-                fill_solid(img, cam, &view, c, oi as i32, fi as i32);
+                let view: Vec<V3> = f.v.iter().map(|&i| view_pts[i as usize]).collect();
+                for t in tris(cam, &view) {
+                    emit_tri(t);
+                }
             }
         }
         normals.push(ns);
@@ -244,9 +293,29 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
         glass.sort_by(|p, q| q.z.total_cmp(&p.z));
         kernel_fill(img, &solid, &glass, &faces);
     } else {
-        // the see-through faces: blended, they do not hide what is behind them from the pointer
-        for (_, _, c, a, view, _) in &late {
-            blend_poly(img, cam, view, *c, *a);
+        // the see-through faces: blended over what is behind them; the nearest one is what the pointer feels (unless it is
+        // a ghost: O), kept aside so it does not hide the faces behind it from the blending
+        let mut sense = if late.iter().any(|l| !l.5) { img.depth.clone() } else { vec![] };
+        for (oi, fi, c, a, view, ghost) in &late {
+            let (c, a) = (*c, *a);
+            for t in tris(cam, view) {
+                raster_tri(&t, w, h, |x, y, z| {
+                    let k = y * w + x;
+                    if z >= img.depth[k] {
+                        return;
+                    }
+                    let o = img.rgb[k];
+                    img.rgb[k] = [mix(o[0], c[0], a), mix(o[1], c[1], a), mix(o[2], c[2], a)];
+                    if !*ghost && z < sense[k] {
+                        sense[k] = z;
+                        img.obj[k] = *oi as i32;
+                        img.face[k] = *fi as i32;
+                    }
+                });
+            }
+        }
+        if !sense.is_empty() {
+            img.depth = sense;
         }
         for (c, a, view) in &ghost {
             blend_poly(img, cam, view, *c, *a);
@@ -255,8 +324,8 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     // a see-through surface is still a surface: the pointer feels it (the sea over the globe's far side), and the outline
     // sees it as one; only an object made see-through with O (a ghost) lets the pointer through
     for (oi, fi, _, _, view, ghost) in &late {
-        if *ghost {
-            continue;
+        if *ghost || !kernel {
+            continue; // (the closures felt them while blending)
         }
         for t in tris(cam, view) {
             raster_tri(&t, w, h, |x, y, z| {
@@ -351,6 +420,34 @@ fn kernel_fill(img: &mut Image, solid: &[(Tri, u32, i32)], glass: &[Glass], face
     });
 }
 
+/// The unit normal of a face given by point indices (Newell's method, nothing allocated).
+fn newell_of(pos: &[V3], v: &[u32]) -> V3 {
+    let mut n = [0.0; 3];
+    for i in 0..v.len() {
+        let a = pos[v[i] as usize];
+        let b = pos[v[(i + 1) % v.len()] as usize];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    norm(n)
+}
+
+/// One solid triangle: depth-tested, it writes its colour and its (object, face).
+fn fill_tri(img: &mut Image, t: &Tri, c: [u8; 3], o: i32, f: i32) {
+    let w = img.w;
+    raster_tri(t, img.w, img.h, |x, y, z| {
+        let k = y * w + x;
+        if z >= img.depth[k] {
+            return;
+        }
+        img.depth[k] = z;
+        img.rgb[k] = c;
+        img.obj[k] = o;
+        img.face[k] = f;
+    });
+}
+
 /// A solid convex polygon given in view space: depth-tested, it writes its colour and its (object, face).
 fn fill_solid(img: &mut Image, cam: &Camera, view: &[V3], c: [u8; 3], o: i32, f: i32) {
     let w = img.w;
@@ -409,18 +506,22 @@ fn raster_tri(t: &Tri, w: usize, h: usize, mut put: impl FnMut(usize, usize, f32
         return;
     }
     let (ia, ib, id) = (1.0 / a.2, 1.0 / b.2, 1.0 / d.2);
+    // the edge functions are linear in x: computed at the row's first pixel, then stepped (no division per pixel)
+    let inv = 1.0 / area;
+    let (s0, s1) = ((b.1 - d.1) * inv, (d.1 - a.1) * inv); // d(w0)/dx, d(w1)/dx
     for y in y0..=y1 {
         let py = y as f64 + 0.5;
+        let px = x0 as f64 + 0.5;
+        let mut w0 = ((b.0 - px) * (d.1 - py) - (b.1 - py) * (d.0 - px)) * inv;
+        let mut w1 = ((d.0 - px) * (a.1 - py) - (d.1 - py) * (a.0 - px)) * inv;
         for x in x0..=x1 {
-            let px = x as f64 + 0.5;
-            let w0 = ((b.0 - px) * (d.1 - py) - (b.1 - py) * (d.0 - px)) / area;
-            let w1 = ((d.0 - px) * (a.1 - py) - (d.1 - py) * (a.0 - px)) / area;
             let w2 = 1.0 - w0 - w1;
-            if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 {
-                continue;
+            if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+                let z = 1.0 / (w0 * ia + w1 * ib + w2 * id);
+                put(x as usize, y as usize, z as f32);
             }
-            let z = 1.0 / (w0 * ia + w1 * ib + w2 * id);
-            put(x as usize, y as usize, z as f32);
+            w0 += s0;
+            w1 += s1;
         }
     }
 }

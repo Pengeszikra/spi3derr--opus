@@ -22,7 +22,7 @@ it (the line under the picture shows the angular speed, ω), W / S come closer o
 ## The picture
 
 The picture is drawn in software: a depth buffer, a key light from the upper left of the eye, see-through materials
-blended over (`/outline` adds a dark line at the silhouette and at folds; off, as in spider-paint). It is drawn twice as fine and averaged down, then shown with
+blended over (`/outline` adds a dark line at the silhouette and at folds; off, as in spider-paint). It is drawn twice as fine and averaged down (while the camera moves, once a pixel: about 60 frames a second), then shown with
 the `▀` character: its colour is the upper pixel, the cell's colour the lower one.
 
 The **cross** is the pointer (the mouse); before the mouse moves, it is the middle of the picture. As in spider-paint it

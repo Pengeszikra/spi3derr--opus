@@ -245,6 +245,8 @@ pub struct App {
     pub size: (usize, usize),
     pub started: Instant,
     pub picker: Option<Picker>,
+    /// the camera is moving: the picture is drawn without the supersampling (main.rs sets it)
+    pub fast: bool,
     /// the model library's catalogue, once it came, and where from (online, offline, local)
     pub library: Option<Vec<Entry>>,
     pub library_state: String,
@@ -314,6 +316,7 @@ impl App {
             size: (100, 30),
             started: Instant::now(),
             picker: None,
+            fast: false,
             library: None,
             library_state: String::new(),
             jobs: vec![],
@@ -2398,6 +2401,34 @@ mod tests {
         a.draw(120, 44);
         let fr = a.frame.as_ref().unwrap();
         assert!(!fr.img.obj.contains(&(sea as i32)));
+    }
+
+    /// `cargo test --release frame_bench -- --ignored --nocapture`: the whole frame (picture, overlays, panels) and the
+    /// terminal diff, 240 frames turning 0.5° each, at 120 × 40 cells (as spi3derr--gpt6's --bench)
+    #[test]
+    #[ignore]
+    fn frame_bench() {
+        let (cols, rows): (usize, usize) = std::env::var("BENCH_SIZE").ok().and_then(|v| v.split_once('x').map(|(c, r)| (c.parse().unwrap(), r.parse().unwrap()))).unwrap_or((120, 40));
+        for name in ["globe", "bridge", "command-bridge", "mechanics"] {
+            let mut a = app(name);
+            a.zen = true;
+            let mut bytes = 0;
+            let mut prev: Option<crate::term::Grid> = None;
+            let (mut draw, mut diff) = (0.0, 0.0);
+            let n = 240;
+            for _ in 0..n {
+                a.cam.yaw += 0.5 * DEG;
+                let t = Instant::now();
+                let g = a.draw(cols, rows + 1);
+                draw += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                let s = crate::term::diff(prev.as_ref(), &g);
+                diff += t.elapsed().as_secs_f64();
+                bytes += s.len();
+                prev = Some(g);
+            }
+            eprintln!("{name:16} {cols}×{rows} draw {:.2} ms/frame ({:.0} fps) · diff {:.3} ms · {} bytes/frame", draw * 1000.0 / n as f64, n as f64 / draw, diff * 1000.0 / n as f64, bytes / n);
+        }
     }
 
     #[test]

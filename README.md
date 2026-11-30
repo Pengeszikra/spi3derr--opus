@@ -18,7 +18,7 @@ Inside: **?** is the help (markdown, in colour), **Enter** opens the box for a n
 ## What it does
 
 - **The picture**: 3Draft scene files drawn in software: perspective, near-plane clipping, a depth buffer, a key light,
-  see-through materials (the pointer still feels them; **O** lets it through), emit, dark lines at the silhouette and at folds with `/outline`; drawn twice as fine and averaged down, shown
+  see-through materials (the pointer still feels them; **O** lets it through), emit, dark lines at the silhouette and at folds with `/outline`; drawn twice as fine and averaged down (once a pixel while the camera moves, ~60 frames a second), shown
   two pixels a cell (`▀`, 24-bit colour). Only the cells that changed are written. A star map (`stars`) is drawn as
   points, as bright as each looks from where you are.
 - **Flying**, as in spider-paint: W A S D R F are speed steps, Space stops, the arrows and a drag turn the view, T / Tab /
@@ -35,6 +35,24 @@ Inside: **?** is the help (markdown, in colour), **Enter** opens the box for a n
   `~/.cache/spid3err/3draft-models` for offline use); type to find, Enter opens. `/l lark` or `spid3err UP-Explorer-deployed` load one by name.
 - **Commands**: `/l` `/merge` `/new` `/w` `/ls` `/fit` `/view` `/rot` `/mat` `/fov` `/outline` `/store` `/keep` `/md`
   `/help word` `/q`, with a history (↑ ↓) kept between runs.
+
+## Speed
+
+Measured on the same machine as [spi3derr--gpt6](https://github.com/Pengeszikra/spi3derr--gpt6) (Linux x86-64), orbiting
+the globe (T, D D) in a pseudo-terminal, frames written a second:
+
+| terminal | spid3err--opus | spi3derr--gpt6 |
+|---|---:|---:|
+| 120 × 42, globe | 62 | 47 |
+| 240 × 72, globe | 62 | 34 |
+| 240 × 72, UP-Explorer-deployed | 62 | 47 |
+
+A still frame of the globe (picture only, 120 × 40, twice as fine) takes ~2.7 ms
+(`cargo test --release frame_bench -- --ignored --nocapture`, `BENCH_SIZE=240x70` for another size). What makes it fast:
+every point is turned and projected once per object (not per face), faces wholly off the picture are skipped, nothing
+is allocated per face, the palette is looked up once per run of faces of one material, the triangle's edge functions
+are stepped along the row, the see-through faces are felt by the pointer in the same pass that blends them, and the
+loop takes the frame's own time off its 16 ms wait. `SPID3ERR_KERNEL=1` draws with the HEXAW rasterizer instead.
 
 ## Bonus 1: turning outside Q
 

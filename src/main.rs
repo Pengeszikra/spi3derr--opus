@@ -96,6 +96,7 @@ fn run(mut a: app::App) {
     let mut prev: Option<term::Grid> = None;
     let mut last = Instant::now();
     let mut frames: Vec<Instant> = vec![];
+    let mut last_draw = Instant::now();
     let mut out = std::io::stdout();
     // a panic gives the terminal back before it prints
     let hook = std::panic::take_hook();
@@ -106,7 +107,8 @@ fn run(mut a: app::App) {
     }));
     loop {
         let moving = a.vel.iter().any(|v| *v != 0.0) || a.store_open || a.busy() || matches!(a.line, app::Line::Note { .. });
-        let wait = if moving { Duration::from_millis(16) } else { Duration::from_millis(120) };
+        // ~60 frames a second while something moves: the time the last frame took is taken off the wait
+        let wait = if moving { Duration::from_millis(16).saturating_sub(last_draw.elapsed()).max(Duration::from_millis(1)) } else { Duration::from_millis(120) };
         match rx.recv_timeout(wait) {
             Ok(e) => {
                 a.event(e);
@@ -140,10 +142,16 @@ fn run(mut a: app::App) {
                 a.dirty = true;
             }
         }
+        let fast = a.vel.iter().any(|v| *v != 0.0);
+        if a.fast && !fast {
+            a.dirty = true; // (stopped: once more, sharp)
+        }
+        a.fast = fast;
         if !(a.dirty || a.store_open) {
             continue;
         }
         a.dirty = false;
+        last_draw = Instant::now();
         let (cols, rows) = term::size();
         let g = a.draw(cols, rows);
         frames.push(Instant::now());

@@ -1,7 +1,7 @@
 [package]
 name = "spid3err-opus"
 # the 3Draft / spider-paint date scheme (YY.M.DNNN): 26.11.27001 = 26.11.27.001, written from spider-paint v26.11.26003
-version = "26.11.30003"
+version = "26.11.30004"
 edition = "2021"
 description = "spider-paint in a terminal, in Rust, with no dependencies: fly, build, rotate, keep things in the store, read the help"
 license = "MIT"
