@@ -23,4 +23,4 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 
 ## Built-in scenes
 
-bridge · globe · human · betterman · mechanics · station-screen · service-droid · command-bridge · tr74 · ex27 · stars
+globe · stars (built in) · and every scene of [3draft-models](https://github.com/Pengeszikra/3draft-models): bridge · human · betterman · lark-4 · UP-Explorer-deployed · … (`/l` lists them)

@@ -541,7 +541,7 @@ mod tests {
     /// where the two rasterizers' edge rules and blending round differently)
     #[test]
     fn the_kernel_sees_what_the_closures_see() {
-        let s = Scene::load(concat!(env!("CARGO_MANIFEST_DIR"), "/models/bridge.scene.json")).unwrap();
+        let s = Scene::load(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library/bridge.scene.json")).unwrap();
         let b = s.bounds();
         let eye = add(b.center, [b.radius * 1.2, b.radius * 0.8, b.radius * 2.0]);
         let d = norm(sub(b.center, eye));
@@ -578,7 +578,8 @@ mod tests {
     #[ignore]
     fn bench() {
         for name in ["globe", "bridge", "command-bridge", "station-screen", "mechanics"] {
-            let s = Scene::load(&format!("{}/models/{name}.scene.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let dir = if name == "globe" { "models" } else { "testdata/library" };
+            let s = Scene::load(&format!("{}/{dir}/{name}.scene.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
             let b = s.bounds();
             let eye = add(b.center, [b.radius * 1.2, b.radius * 0.8, b.radius * 2.0]);
             let d = norm(sub(b.center, eye));

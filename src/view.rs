@@ -585,7 +585,7 @@ impl App {
             let fg = if on && focus { [4, 20, 36] } else { TEXT };
             let brush = self.brush.as_deref() == Some(&it.id);
             let mark = if brush { "M " } else if it.stock { "· " } else { "  " };
-            let tail = format!("{}f", it.faces);
+            let tail = if it.id.starts_with("lib:") { "lib".to_string() } else { format!("{}f", it.faces) };
             let room = w.saturating_sub(tail.len() + 3);
             g.fill(0, 2 + row, w, 1, bg);
             g.text(0, 2 + row, &format!(" {mark}{}", fit(&it.name, room.saturating_sub(2))), fg, bg, w);
@@ -596,7 +596,10 @@ impl App {
         if let Some(id) = &chosen {
             if let Some(it) = self.store.get(id) {
                 let s = it.size;
-                let info = format!(" {:.2} × {:.2} × {:.2} m{}{}", s[0], s[1], s[2], if it.tags.is_empty() { String::new() } else { format!(" · #{}", it.tags.join(" #")) }, if it.used > 0 { format!(" · used {}×", it.used) } else { String::new() });
+                let info = if let Some(e) = self.store.library_entry(id) {
+                    let here = crate::library::cached_text(e).is_some();
+                    format!(" {} · library{}", e.label, if here { "" } else { " · Enter fetches it" })
+                } else { format!(" {:.2} × {:.2} × {:.2} m{}{}", s[0], s[1], s[2], if it.tags.is_empty() { String::new() } else { format!(" · #{}", it.tags.join(" #")) }, if it.used > 0 { format!(" · used {}×", it.used) } else { String::new() }) };
                 g.text(0, info_y, &fit(&info, w), DIM, PANEL, w);
             }
             if self.preview.as_ref().map(|p| &p.0) != Some(id) {

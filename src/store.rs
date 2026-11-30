@@ -9,6 +9,8 @@
 //   a new model under a name in use gets "name 2".
 // - Files are written whole to a temporary name, then renamed: a crash leaves the old file, never half of one.
 // - index.json is a cache: a model file it does not list is taken back in, an entry whose file is gone is dropped.
+// - The model library (3draft-models, library.rs) shows here too, as `lib:<name>` entries: built in like the stock,
+//   fetched when chosen, then kept in the library's cache.
 // - Built in: the timber stock of spider-paint's store (lath, board, plank, beam, plywood) and a few solids; they are
 //   not files and cannot be removed.
 use crate::json::{self, Json};
@@ -34,6 +36,8 @@ pub struct Item {
 pub struct Store {
     pub dir: Option<PathBuf>,
     pub items: Vec<Item>,
+    /// the model library's scenes behind the `lib:` items
+    pub library: Vec<crate::library::Entry>,
     /// the last error writing the store (shown once)
     pub warn: Option<String>,
 }
@@ -109,7 +113,7 @@ impl Store {
                 Item { id: format!("stock:{n}"), name: n.to_string(), tags: t.split(' ').map(String::from).collect(), faces: mesh.faces.len(), size: *s, added: 0, used: 0, stock: true }
             })
             .collect();
-        let mut s = Store { dir, items: vec![], warn: None };
+        let mut s = Store { dir, items: vec![], library: vec![], warn: None };
         let mut kept = s.read_index();
         // files the index does not know (an older index, a copied file): taken in
         if let Some(d) = &s.dir {
@@ -238,10 +242,25 @@ impl Store {
         if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
             i.used += 1;
         }
-        if !id.starts_with("stock:") {
+        if !id.starts_with("stock:") && !id.starts_with("lib:") {
             self.write_index();
         }
         Ok(out)
+    }
+
+    /// The model library's scenes (those with objects) as `lib:` items, after the stock and the kept models.
+    pub fn set_library(&mut self, entries: &[crate::library::Entry]) {
+        self.items.retain(|i| !i.id.starts_with("lib:"));
+        self.library = entries.iter().filter(|e| e.kind == "scene" && e.file.is_some()).cloned().collect();
+        for e in &self.library {
+            self.items.push(Item { id: format!("lib:{}", e.value), name: e.value.clone(), tags: vec!["library".into()], faces: 0, size: [0.0; 3], added: 0, used: 0, stock: true });
+        }
+    }
+
+    /// The library scene behind a `lib:` id.
+    pub fn library_entry(&self, id: &str) -> Option<&crate::library::Entry> {
+        let v = id.strip_prefix("lib:")?;
+        self.library.iter().find(|e| e.value == v)
     }
 
     /// As load, but not counted as a use (the preview).
@@ -250,6 +269,16 @@ impl Store {
         let out = if let Some(n) = id.strip_prefix("stock:") {
             let (_, _, s, m) = STOCK.iter().find(|x| x.0 == n).ok_or("no such stock")?;
             (vec![Object::new(n, stock_mesh(*s, m))], vec![])
+        } else if id.starts_with("lib:") {
+            // only what is here already (the preview asks every frame): the network is the caller's job (library::model_text)
+            let e = self.library_entry(id).ok_or("not in the library")?;
+            let text = crate::library::cached_text(e).ok_or_else(|| format!("{} is not fetched yet", e.value))?;
+            let j = json::parse(&text).map_err(|err| format!("{}: {err}", e.value))?;
+            let sc = Scene::from_json(&j, e.file.as_deref().unwrap_or(&e.value))?;
+            let mut meshes: Vec<Mesh> = sc.objects.iter().map(|o| o.mesh.clone()).collect();
+            crate::edit::to_origin(&mut meshes);
+            let objs = sc.objects.into_iter().zip(meshes).map(|(o, m)| Object { mesh: m, ..o }).collect();
+            (objs, sc.palette)
         } else {
             let d = self.dir.as_ref().ok_or("the store has no folder")?;
             let sc = Scene::load(d.join(format!("{id}.3draft")).to_str().unwrap_or(""))?;
@@ -332,9 +361,11 @@ impl Store {
                 words.iter().all(|w| hay.contains(w.trim_start_matches('#')))
             })
             .collect();
+        // the stock, the kept models, then the library (in its own order)
+        let rank = |i: &Item| if i.id.starts_with("lib:") { 2 } else if i.stock { 0 } else { 1 };
         out.sort_by(|&a, &b| {
             let (x, y) = (&self.items[a], &self.items[b]);
-            y.stock.cmp(&x.stock).then(y.used.cmp(&x.used)).then(y.added.cmp(&x.added))
+            rank(x).cmp(&rank(y)).then(if rank(x) == 2 { std::cmp::Ordering::Equal } else { y.used.cmp(&x.used).then(y.added.cmp(&x.added)) })
         });
         out
     }

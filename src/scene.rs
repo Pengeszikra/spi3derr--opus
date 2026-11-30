@@ -300,10 +300,11 @@ fn load_sky(s: &Json, palette: &[Material]) -> Sky {
 mod tests {
     use super::*;
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/models/");
+    const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library/");
     #[test]
     fn loads_the_models() {
-        for f in ["bridge", "globe", "human", "betterman", "tr74", "ex27", "station-screen", "mechanics", "service-droid", "command-bridge"] {
-            let s = Scene::load(&format!("{DIR}{f}.scene.json")).unwrap();
+        for f in ["bridge", "human", "betterman", "tr74", "ex27", "station-screen", "mechanics", "service-droid", "command-bridge"] {
+            let s = Scene::load(&format!("{LIB}{f}.scene.json")).unwrap();
             assert!(!s.objects.is_empty(), "{f}");
             assert!(s.sky.is_none());
         }
@@ -315,7 +316,7 @@ mod tests {
     }
     #[test]
     fn save_and_load_again() {
-        let s = Scene::load(&format!("{DIR}bridge.scene.json")).unwrap();
+        let s = Scene::load(&format!("{LIB}bridge.scene.json")).unwrap();
         let p = std::env::temp_dir().join(format!("spid3err-test-{}.3draft", std::process::id()));
         s.save(p.to_str().unwrap()).unwrap();
         let t = Scene::load(p.to_str().unwrap()).unwrap();

@@ -45,6 +45,9 @@ under the picture says whether it was new.
 - **Plain files.** A model is a 3Draft scene file (`<id>.3draft`), so spider-paint opens it too, and `/l` loads it.
 - **Ready to put down.** Models are kept with their foot at the origin, so M stands them on the face under the cross,
   turned to its normal.
+- **The model library**: the scenes of [3draft-models](https://github.com/Pengeszikra/3draft-models) come after your own
+  models, marked `lib` (find them all with `library`). Enter fetches the chosen one (with `curl`, once; then it is kept in
+  `~/.cache/spid3err/3draft-models`) and makes it the brush for M, its foot at the origin. They cannot be removed or renamed.
 - **Built-in stock**: spider-paint's timber (lath, board, plank, beam, plywood) and a few solids (cube, brick, slab),
   always there, never written.
 

@@ -116,6 +116,18 @@ pub fn catalogue() -> Result<(Vec<Entry>, &'static str), String> {
     }
 }
 
+/// A library file's text if it is here without the network: the local checkout, or the cache when its size is the catalogue's.
+pub fn cached_text(e: &Entry) -> Option<String> {
+    let file = e.file.as_deref()?;
+    if file.contains("..") {
+        return None;
+    }
+    if let Some(d) = local() {
+        return std::fs::read_to_string(d.join(file)).ok();
+    }
+    cached(file).filter(|t| e.bytes == 0 || t.len() as u64 == e.bytes)
+}
+
 /// A library file's text: the local checkout, the cache (when its size is the catalogue's), else the network.
 pub fn model_text(e: &Entry) -> Result<String, String> {
     let file = e.file.as_deref().ok_or("a built-in model")?;

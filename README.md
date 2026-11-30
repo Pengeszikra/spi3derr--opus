@@ -7,7 +7,7 @@ standard library. It needs no Chrome, no Deno, no WebGPU and no crates (`[depend
 ```sh
 cargo build --release
 ./target/release/spid3err                 # the globe
-./target/release/spid3err bridge          # a built-in scene, or a .3draft / .scene.json file
+./target/release/spid3err bridge          # a scene of the model library 3draft-models, or a .3draft / .scene.json file
 ./target/release/spid3err stars           # a star map
 ./target/release/spid3err --md README.md  # markdown in colour, as spider-paint -md prints it
 ./target/release/spid3err globe --once --cols 100 --rows 30   # one frame to stdout
@@ -30,7 +30,7 @@ Inside: **?** is the help (markdown, in colour), **Enter** opens the box for a n
   **E** extrude, **F** fill, **N** flip, **Shift+X** delete. Q on empty space makes a 1 m cube to edit.
 - **Markdown**: `--md` (files, stdin, code files as one coloured block, PNG/GIF pictures in half blocks, `--plain`),
   the help panel and `/md file` all use the same reader and code colours as spider-paint's `src/md`.
-- **Scenes**: `/l` alone opens a list of the built-in models and the shared model library
+- **Scenes**: only the globe and the star map are inside the program, as in spider-paint; `/l` alone opens a list of them and the shared model library
   [3draft-models](https://github.com/Pengeszikra/3draft-models) (fetched with the system's `curl`, kept in
   `~/.cache/spid3err/3draft-models` for offline use); type to find, Enter opens. `/l lark` or `spid3err UP-Explorer-deployed` load one by name.
 - **Commands**: `/l` `/merge` `/new` `/w` `/ls` `/fit` `/view` `/rot` `/mat` `/fov` `/outline` `/store` `/keep` `/md`

@@ -14,17 +14,9 @@ use crate::term::{Ev, Key};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
+/// The models inside the program: the globe and the star map. Everything else is the model library's (3draft-models).
 pub const MODELS: &[(&str, &str)] = &[
-    ("bridge", include_str!("../models/bridge.scene.json")),
     ("globe", include_str!("../models/globe.scene.json")),
-    ("human", include_str!("../models/human.scene.json")),
-    ("betterman", include_str!("../models/betterman.scene.json")),
-    ("mechanics", include_str!("../models/mechanics.scene.json")),
-    ("station-screen", include_str!("../models/station-screen.scene.json")),
-    ("service-droid", include_str!("../models/service-droid.scene.json")),
-    ("command-bridge", include_str!("../models/command-bridge.scene.json")),
-    ("tr74", include_str!("../models/tr74.scene.json")),
-    ("ex27", include_str!("../models/ex27.scene.json")),
     ("stars", include_str!("../models/stars.scene.json")),
 ];
 
@@ -196,6 +188,8 @@ pub struct Picker {
 /// What a background job (the network) brings back.
 pub enum Job {
     Catalogue(Result<(Vec<Entry>, &'static str), String>),
+    /// a library model of the store fetched (its id): then it is the brush
+    Fetched { id: String, result: Result<(), String> },
     Scene { merge: bool, result: Result<Scene, String> },
 }
 
@@ -1389,10 +1383,7 @@ impl App {
             Key::End => self.store_at = n.saturating_sub(1),
             Key::Enter => {
                 if let Some(id) = self.store_item() {
-                    let name = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
-                    self.brush = Some(id);
-                    self.store_focus = false;
-                    self.note(format!("M puts down {name} (the store stays open; 7 goes back to it)"));
+                    self.choose_brush(id);
                 }
             }
             Key::Tab | Key::BackTab => self.store_focus = false,
@@ -1445,6 +1436,7 @@ impl App {
     }
 
     pub fn open_store(&mut self) {
+        self.want_library();
         self.store_open = true;
         self.store_focus = true;
         self.palette_open = false;
@@ -1540,11 +1532,31 @@ impl App {
 
     pub fn open_picker(&mut self, merge: bool) {
         self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge });
-        if self.library.is_none() && self.jobs.is_empty() {
+        self.want_library();
+        self.dirty = true;
+    }
+
+    /// The catalogue of the model library, once (the scene list and the store show it).
+    fn want_library(&mut self) {
+        if self.library.is_none() && !self.library_state.ends_with('…') {
             self.library_state = "the model library: loading…".into();
             self.spawn(|| Job::Catalogue(library::catalogue()));
         }
-        self.dirty = true;
+    }
+
+    /// The store's brush: a library model is fetched first (off the drawing thread).
+    fn choose_brush(&mut self, id: String) {
+        let name = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+        if let Some(e) = self.store.library_entry(&id).cloned() {
+            if library::cached_text(&e).is_none() {
+                self.note(format!("fetching {}…", e.label));
+                self.spawn(move || Job::Fetched { id, result: library::model_text(&e).map(|_| ()) });
+                return;
+            }
+        }
+        self.brush = Some(id);
+        self.store_focus = false;
+        self.note(format!("M puts down {name} (the store stays open; 7 goes back to it)"));
     }
 
     fn spawn(&mut self, f: impl FnOnce() -> Job + Send + 'static) {
@@ -1658,9 +1670,15 @@ impl App {
             match j {
                 Job::Catalogue(Ok((list, from))) => {
                     self.library_state = format!("{} library scenes · {from}", list.len());
+                    self.store.set_library(&list);
                     self.library = Some(list);
                 }
                 Job::Catalogue(Err(e)) => self.library_state = e,
+                Job::Fetched { id, result: Ok(()) } => {
+                    self.preview = None;
+                    self.choose_brush(id);
+                }
+                Job::Fetched { result: Err(e), .. } => self.note(e),
                 Job::Scene { merge, result: Ok(s) } => self.take_scene(s, merge),
                 Job::Scene { result: Err(e), .. } => self.note(e),
             }
@@ -2331,6 +2349,7 @@ impl App {
 mod tests {
     use super::*;
     fn app(scene: &str) -> App {
+        library_fixture();
         let mut a = App::new(load_scene(scene).unwrap(), Store::open(None));
         a.draw(100, 32);
         a
@@ -2345,20 +2364,9 @@ mod tests {
             a.draw(100, 32);
         }
     }
-    /// a model library in a temporary folder: an index and two scenes (one in a subfolder), as 3draft-models has them
+    /// the test copy of the model library (testdata/library: the models that used to be built in, and two more)
     fn library_fixture() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("spid3err-lib-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("sub")).unwrap();
-        let bridge = include_str!("../models/bridge.scene.json");
-        std::fs::write(d.join("lark-test.3draft"), bridge.replacen('{', "{\"name\":\"LARK test\",", 1)).unwrap();
-        std::fs::write(d.join("sub/dock.3draft"), bridge).unwrap();
-        std::fs::write(
-            d.join("index.json"),
-            r#"{"format":"3draft-models","version":1,"scenes":[
-              {"value":"lark-test","label":"LARK test lander","file":"lark-test.3draft","kind":"scene"},
-              {"value":"dock","label":"Dockhand","file":"sub/dock.3draft","kind":"scene"}]}"#,
-        )
-        .unwrap();
+        let d = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library"));
         std::env::set_var("SPID3ERR_LIBRARY", &d);
         d
     }
@@ -2381,8 +2389,8 @@ mod tests {
         assert!(a.picker.is_some());
         wait_jobs(&mut a);
         let all = a.picker_entries();
-        assert_eq!(all.len(), MODELS.len() + 2);
-        assert!(a.library_state.contains("2 library scenes"));
+        assert_eq!(all.len(), MODELS.len() + 12);
+        assert!(a.library_state.contains("12 library scenes"));
         let g = a.draw(100, 32);
         let text = crate::view::lines_of(&g).join("\n");
         assert!(text.contains("load a scene") && text.contains("LARK test lander") && text.contains("globe"));
@@ -2398,6 +2406,37 @@ mod tests {
         a.command("/l");
         keys(&mut a, "\x1b");
         assert!(a.picker.is_none());
+    }
+
+    #[test]
+    fn the_store_shows_the_library_and_a_library_model_becomes_the_brush() {
+        let mut a = app("globe");
+        a.open_store();
+        wait_jobs(&mut a);
+        let lib: Vec<String> = a.store.items.iter().filter(|i| i.id.starts_with("lib:")).map(|i| i.name.clone()).collect();
+        assert_eq!(lib.len(), 11, "the scenes of the library, not its story");
+        assert!(lib.contains(&"lark-test".to_string()));
+        // after the stock and before nothing: the library comes last
+        let order = a.store.search("");
+        assert!(a.store.items[*order.last().unwrap()].id.starts_with("lib:"));
+        assert!(a.store.items[order[0]].id.starts_with("stock:"));
+        // found by typing, Enter makes it the brush (here without the network: the local copy)
+        a.store_q = "lark".into();
+        a.store_at = 0;
+        assert_eq!(a.store_item().as_deref(), Some("lib:lark-test"));
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        assert_eq!(a.brush.as_deref(), Some("lib:lark-test"));
+        let (objs, _) = a.store.peek("lib:lark-test").unwrap();
+        let mut b = objs[0].mesh.bounds();
+        for o in &objs {
+            let ob = o.mesh.bounds();
+            b.min = [b.min[0].min(ob.min[0]), b.min[1].min(ob.min[1]), b.min[2].min(ob.min[2])];
+        }
+        assert!(b.min[1].abs() < 1e-9, "its foot at the origin");
+        assert!(a.store.remove("lib:lark-test").is_err(), "the library is not ours to remove");
+        let g = a.draw(100, 32);
+        assert!(crate::view::lines_of(&g).join("\n").contains("library"));
     }
 
     #[test]
@@ -2542,6 +2581,7 @@ mod tests {
     fn keep_in_the_store_and_put_down() {
         let dir = std::env::temp_dir().join(format!("spid3err-app-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        library_fixture();
         let mut a = App::new(load_scene("bridge").unwrap(), Store::open(Some(dir.clone())));
         a.draw(100, 32);
         let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();

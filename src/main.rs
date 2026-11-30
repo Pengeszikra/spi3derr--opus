@@ -3,8 +3,8 @@
 //   spid3err [scene] [--once] [--cols N --rows N] [--store DIR | --no-store]
 //   spid3err --md file.md [more.md …] [--width N] [--plain] [--no-images]
 //
-// scene: one of the built-in models (bridge, globe, human, betterman, mechanics, station-screen, service-droid,
-// command-bridge, tr74, ex27, stars), or a .3draft / .scene.json file. Default: globe.
+// scene: a built-in model (globe, stars), a scene of the model library 3draft-models (bridge, lark-4, UP-Explorer-deployed…,
+// fetched with curl and kept), or a .3draft / .scene.json file. Default: globe.
 // --once (or a pipe): one frame printed, then out. ? in the program: the help.
 mod app;
 mod edit;
@@ -87,7 +87,7 @@ const USAGE: &str = "spid3err: spider-paint in a terminal (Rust, no dependencies
   spid3err [scene] --once [--cols N --rows N]     one frame printed
   spid3err --md file.md [more…] [--width N] [--plain] [--no-images]   markdown in colour
 
-scenes: bridge globe human betterman mechanics station-screen service-droid command-bridge tr74 ex27 stars,
+scenes: globe stars (built in),
 a scene of the model library 3draft-models (lark-4, UP-Explorer-deployed…; fetched with curl, then kept), or a file";
 
 fn run(mut a: app::App) {
