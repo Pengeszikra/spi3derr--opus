@@ -259,7 +259,7 @@ impl App {
 
     pub fn look(&self) -> Look {
         let n = self.scene.objects.len();
-        let mut look = Look { outline: self.outline, ..Default::default() };
+        let mut look = Look { outline: self.outline, unlit: !self.scene.light, glow: self.scene.glow, ..Default::default() };
         if let Some(e) = &self.edit {
             look.active = Some(e.obj);
             if e.mode == Mode::Faces {

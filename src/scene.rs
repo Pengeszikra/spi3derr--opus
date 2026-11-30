@@ -122,11 +122,14 @@ pub struct Scene {
     pub sky: Option<Sky>,
     /// where the file came from (save writes back there with /w)
     pub file: Option<String>,
+    /// the file's `view`: the light on (else only what glows shows), and glow (emitting faces light what is near them)
+    pub light: bool,
+    pub glow: bool,
 }
 
 impl Scene {
     pub fn empty(name: &str) -> Scene {
-        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None }
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false }
     }
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.palette.iter().find(|m| m.name == name)
@@ -174,9 +177,13 @@ impl Scene {
         let name = s.get("name").str().map(String::from).unwrap_or_else(|| short_name(file));
         let objs = s.get("objects").arr();
         let meshes = objs.iter().any(|o| !o.get("mesh").is_null());
-        let starship = s.get("vehicle").str() == Some("starship") || (!s.get("start").get("eye").is_null() && !meshes) || (!s.get("prototypes").is_null() && objs.len() > 1500);
+        // a star map: a starship scene, or thousands of placed prototypes and no mesh (an interior full of placed props,
+        // like wyoming-open, has meshes too: a scene)
+        let starship = s.get("vehicle").str() == Some("starship") || (!s.get("start").get("eye").is_null() && !meshes) || (!s.get("prototypes").is_null() && objs.len() > 1500 && !meshes);
+        let view = s.get("view");
+        let (light, glow) = (view.get("light").bool().unwrap_or(true), view.get("glow").bool().unwrap_or(false));
         if starship {
-            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()) });
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow });
         }
         let mut protos: HashMap<String, Mesh> = HashMap::new();
         for (k, p) in s.get("prototypes").obj() {
@@ -199,7 +206,7 @@ impl Scene {
             let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
             objects.push(Object { name, mesh, extra, ghost: false });
         }
-        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()) })
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow })
     }
 
     pub fn load(path: &str) -> Result<Scene, String> {
@@ -313,6 +320,16 @@ mod tests {
         let sky = Scene::load(&format!("{DIR}stars.scene.json")).unwrap();
         let sky = sky.sky.unwrap();
         assert!(sky.points.iter().any(|p| p.name == "Rigil Kentaurus"));
+    }
+    #[test]
+    fn many_placed_props_with_meshes_are_a_scene_not_a_star_map() {
+        let cube = r##"{"positions":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"faces":[{"v":[0,1,2,3],"color":"#ffffff"}]}"##;
+        let props: Vec<String> = (0..1600).map(|i| format!(r#"{{"name":"p{i}","proto":"box","at":[{i},0,0],"scale":1}}"#)).collect();
+        let text = format!(r#"{{"format":"3draft-scene","version":2,"view":{{"light":false,"glow":true}},"prototypes":{{"box":{{"lods":[{cube}]}}}},"objects":[{{"name":"hall","mesh":{cube}}},{}]}}"#, props.join(","));
+        let s = Scene::from_json(&json::parse(&text).unwrap(), "t.3draft").unwrap();
+        assert!(s.sky.is_none());
+        assert_eq!(s.objects.len(), 1601);
+        assert!(!s.light && s.glow, "the file's view: light off, glow on");
     }
     #[test]
     fn save_and_load_again() {

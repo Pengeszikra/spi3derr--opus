@@ -14,7 +14,9 @@
 | / | Show only the object under the cross (again: everything) |
 | O | The object under the cross (or the selection) is see-through: the pointer goes through it, so you can work inside it. Shift+O brings every object back |
 | Z | Zen: only the picture |
-| L | The dark edge lines on / off |
+| L | The light on / off, as in spider-paint: off, only what glows shows (emitting materials, and with glow the light they throw) |
+| C | Glow on / off: emitting faces light what is near them (up to 16 lights, nearby lamps merged); a scene file's `view` sets both at the start |
+| Shift+L | The dark edge lines on / off |
 
 With a **target**, W A S D R F move the camera **round** and towards the target instead: A / D and R / F swing round
 it (the line under the picture shows the angular speed, ω), W / S come closer or go away.

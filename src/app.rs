@@ -2151,8 +2151,16 @@ impl App {
             }
             Key::Char('z') => self.zen = !self.zen,
             Key::Char('l') => {
+                self.scene.light = !self.scene.light;
+                self.note(if self.scene.light { "light on" } else { "light off: only what glows shows" });
+            }
+            Key::Char('L') => {
                 self.outline = !self.outline;
                 self.note(format!("outline {}", if self.outline { "on" } else { "off" }));
+            }
+            Key::Char('c') => {
+                self.scene.glow = !self.scene.glow;
+                self.note(if self.scene.glow { "glow on: emitting faces light what is near them" } else { "glow off" });
             }
             Key::Char('q') => self.enter_edit(),
             Key::Left => self.turn(-5.0 * DEG, 0.0),

@@ -98,6 +98,109 @@ pub struct Look {
     pub ghost: Option<crate::mesh::Mesh>,
     /// objects not drawn (`/`: one shown alone); empty: all drawn
     pub hidden: Vec<bool>,
+    /// no light in the scene: only what glows shows (L)
+    pub unlit: bool,
+    /// emitting faces light what is near them (C)
+    pub glow: bool,
+}
+
+/// One glow light: the emitting faces of a cell of a 6 × 6 × 6 grid merged at their weighted centre (3Draft's sceneLights).
+struct GlowLight {
+    at: V3,
+    reach: f64,
+    rgb: V3,
+}
+
+const MAX_LIGHTS: usize = 16;
+
+fn glow_lights(scene: &Scene, pal: &HashMap<String, Material>, look: &Look) -> Vec<GlowLight> {
+    // (centre, area × emit, colour 0..1)
+    let mut em: Vec<(V3, f64, V3)> = vec![];
+    for (oi, o) in scene.objects.iter().enumerate() {
+        if look.hidden.get(oi).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut last: Option<(Option<&str>, Option<&str>, ([u8; 3], f64, f64))> = None;
+        let pos = &o.mesh.positions;
+        for f in &o.mesh.faces {
+            let key = (f.mat.as_deref(), f.color.as_deref());
+            let (rgb, _, emit) = match last {
+                Some((m, c, v)) if (m, c) == key => v,
+                _ => {
+                    let v = surface(f, pal);
+                    last = Some((key.0, key.1, v));
+                    v
+                }
+            };
+            if emit < 0.05 || f.v.len() < 3 {
+                continue;
+            }
+            let mut n = [0.0; 3];
+            let mut c = [0.0; 3];
+            for i in 0..f.v.len() {
+                let (a, b) = (pos[f.v[i] as usize], pos[f.v[(i + 1) % f.v.len()] as usize]);
+                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+                c = add(c, a);
+            }
+            let area = len(n);
+            if area <= 0.0 {
+                continue;
+            }
+            em.push((mul(c, 1.0 / f.v.len() as f64), area * emit, [rgb[0] as f64 / 255.0, rgb[1] as f64 / 255.0, rgb[2] as f64 / 255.0]));
+        }
+    }
+    if em.is_empty() {
+        return vec![];
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for (c, _, _) in &em {
+        for k in 0..3 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    let cell = ((hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]) / 6.0).max(1e-3);
+    let mut cells: HashMap<[i64; 3], (f64, V3, V3)> = HashMap::new();
+    for (c, w, rgb) in &em {
+        let key = [0, 1, 2].map(|k| ((c[k] - lo[k]) / cell).floor() as i64);
+        let e = cells.entry(key).or_insert((0.0, [0.0; 3], [0.0; 3]));
+        e.0 += w;
+        e.1 = add(e.1, mul(*c, *w));
+        e.2 = add(e.2, mul(*rgb, *w));
+    }
+    let mut top: Vec<(f64, V3, V3)> = cells.into_values().collect();
+    top.sort_by(|a, b| b.0.total_cmp(&a.0));
+    top.truncate(MAX_LIGHTS);
+    top.into_iter().map(|(p, c, rgb)| GlowLight { at: mul(c, 1.0 / p), reach: (2.5 * p.sqrt()).max(0.05), rgb: mul(rgb, 1.0 / p) }).collect()
+}
+
+/// The glow lights' colour at a point of a face (the shader's glowAt: a smooth falloff to zero at the reach, a little wrap).
+fn glow_at(lights: &[GlowLight], p: V3, n: V3) -> V3 {
+    let mut sum = [0.0; 3];
+    for l in lights {
+        let d = sub(l.at, p);
+        let d2 = dot(d, d);
+        if d2 >= l.reach * l.reach {
+            continue; // (beyond its reach: nothing, and no square root)
+        }
+        let dist = d2.sqrt().max(0.001);
+        let x = dist / l.reach;
+        let win = (1.0 - x * x * x * x).clamp(0.0, 1.0).powi(2);
+        let s = dist / (l.reach * 0.25);
+        let wrap = ((dot(n, mul(d, 1.0 / dist)) + 0.3) / 1.3).max(0.0);
+        sum = add(sum, mul(l.rgb, win / (1.0 + s * s) * wrap * 1.6));
+    }
+    sum
+}
+
+/// A face's colour with the glow lights (and, unlit, only what glows: its own emission and the glow).
+fn shade_glow(rgb: [u8; 3], n: V3, light: V3, emit: f64, metal: f64, unlit: bool, glow: V3) -> [u8; 3] {
+    let base = if unlit { emit.min(1.0) } else { (0.32 + 0.85 * dot(n, light).max(0.0) + emit * 0.4).min(1.25) };
+    let k = 1.0 - metal;
+    [0, 1, 2].map(|i| (rgb[i] as f64 * (base + glow[i] * k)).round().clamp(0.0, 255.0) as u8)
 }
 
 struct Tri {
@@ -177,6 +280,8 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     // for the kernel: the solid triangles and the faces they belong to
     let mut solid: Vec<(Tri, u32, i32)> = vec![];
     let mut faces: Vec<(i32, i32)> = vec![];
+    let lights = if look.glow { glow_lights(scene, &pal, look) } else { vec![] };
+    let special = look.unlit || !lights.is_empty();
     // per object: every point turned into view space and projected once (a point is shared by ~6 triangles)
     let mut view_pts: Vec<V3> = Vec::new();
     let mut scr: Vec<(f64, f64, f64)> = Vec::new();
@@ -231,7 +336,21 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
                 }
             };
             let sel = look.active == Some(oi) && look.faces.contains(&fi);
-            let mut c = shade_of(rgb, nn, light, emit, if sel { 1 } else { mode });
+            let mut c = if special && mode == 0 && !sel {
+                let metal = f.mat.as_deref().and_then(|m| pal.get(m)).map(|m| m.metal).unwrap_or(0.0);
+                let g = if lights.is_empty() {
+                    [0.0; 3]
+                } else {
+                    let mut m = [0.0; 3];
+                    for &i in &f.v {
+                        m = add(m, pos[i as usize]);
+                    }
+                    glow_at(&lights, mul(m, 1.0 / f.v.len() as f64), nn)
+                };
+                shade_glow(rgb, nn, light, emit, metal, look.unlit, g)
+            } else {
+                shade_of(rgb, nn, light, emit, if sel { 1 } else { mode })
+            };
             if sel {
                 c = [c[0] / 2 + 100, c[1] / 2 + 80, c[2] / 3]; // (a selected face: orange)
             }
@@ -643,7 +762,7 @@ pub fn downsample(img: &Image, ss: usize) -> Image {
 mod tests {
     use super::*;
     use crate::mesh::Mesh;
-    use crate::scene::{Object, Scene};
+    use crate::scene::{Material, Object, Scene};
     #[test]
     fn a_cube_is_seen_and_picked() {
         let mut s = Scene::empty("t");
@@ -670,6 +789,30 @@ mod tests {
         let same = (0..a.obj.len()).filter(|&i| a.obj[i] == k.obj[i] && a.face[i] == k.face[i]).count();
         assert!(same as f64 > 0.98 * a.obj.len() as f64, "{same} of {}", a.obj.len());
         assert!(k.obj.iter().filter(|&&o| o >= 0).count() > 1000);
+    }
+
+    /// light off: only what glows shows; glow: an emitting face lights the face beside it
+    #[test]
+    fn unlit_and_glow() {
+        let mut s = Scene::empty("t");
+        s.palette.push(Material::new("lamp", "#ffcc88", 0.0, 0.7, 1.0, 1.5));
+        let mut lamp = Mesh::cube([0.2, 0.2, 0.2], [0.0, 0.0, 0.0], "lamp", "#ffcc88");
+        lamp.faces.iter_mut().for_each(|f| f.mat = Some("lamp".into()));
+        s.objects.push(Object::new("lamp", lamp));
+        s.objects.push(Object::new("wall", Mesh::cube([3.0, 3.0, 0.05], [0.0, 0.0, -0.4], "plaster", "#c8c8c8")));
+        let cam = Camera::new([0.0, 0.0, 4.0], 0.0, 0.0, 40.0 * DEG, 60, 60, 0.05);
+        let px = |look: &Look| {
+            let mut img = Image::new(60, 60, [0, 0, 0]);
+            draw_scene_with(&s, &cam, look, &mut img, false);
+            (img.rgb[30 * 60 + 30], img.rgb[30 * 60 + 40]) // (the lamp, the wall beside it)
+        };
+        let (lamp_lit, wall_lit) = px(&Look::default());
+        let (lamp_dark, wall_dark) = px(&Look { unlit: true, ..Default::default() });
+        assert!(lamp_dark[0] > 200, "the lamp glows unlit: {lamp_dark:?}");
+        assert!(wall_dark.iter().all(|&c| c < 10), "nothing lights the wall: {wall_dark:?}");
+        let (_, wall_glow) = px(&Look { unlit: true, glow: true, ..Default::default() });
+        assert!(wall_glow[0] > wall_dark[0] + 20, "the lamp lights the wall: {wall_glow:?}");
+        assert!(wall_lit[0] > 50 && lamp_lit[0] > 200);
     }
 
     /// glass far to near: two see-through faces, the nearer one drawn last whatever order the scene lists them in

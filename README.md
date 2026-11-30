@@ -18,7 +18,7 @@ Inside: **?** is the help (markdown, in colour), **Enter** opens the box for a n
 ## What it does
 
 - **The picture**: 3Draft scene files drawn in software: perspective, near-plane clipping, a depth buffer, a key light,
-  see-through materials (the pointer still feels them; **O** lets it through), emit, dark lines at the silhouette and at folds with `/outline`; drawn twice as fine and averaged down (once a pixel while the camera moves, ~60 frames a second), shown
+  see-through materials (the pointer still feels them; **O** lets it through), emit and **glow** (emitting faces light what is near them, C; **L** turns the light off: only what glows shows, as the scene's `view` says), dark lines at the silhouette and at folds with `/outline`; drawn twice as fine and averaged down (once a pixel while the camera moves, ~60 frames a second), shown
   two pixels a cell (`▀`, 24-bit colour). Only the cells that changed are written. A star map (`stars`) is drawn as
   points, as bright as each looks from where you are.
 - **Flying**, as in spider-paint: W A S D R F are speed steps, Space stops, the arrows and a drag turn the view, T / Tab /
