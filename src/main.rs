@@ -11,6 +11,7 @@ mod edit;
 mod help;
 #[allow(dead_code)]
 mod kernel;
+mod library;
 #[allow(dead_code)]
 mod json;
 mod math;
@@ -86,7 +87,8 @@ const USAGE: &str = "spid3err: spider-paint in a terminal (Rust, no dependencies
   spid3err [scene] --once [--cols N --rows N]     one frame printed
   spid3err --md file.md [more…] [--width N] [--plain] [--no-images]   markdown in colour
 
-scenes: bridge globe human betterman mechanics station-screen service-droid command-bridge tr74 ex27 stars, or a file";
+scenes: bridge globe human betterman mechanics station-screen service-droid command-bridge tr74 ex27 stars,
+a scene of the model library 3draft-models (lark-4, UP-Explorer-deployed…; fetched with curl, then kept), or a file";
 
 fn run(mut a: app::App) {
     let raw = term::Raw::enter();
@@ -103,7 +105,7 @@ fn run(mut a: app::App) {
         hook(p);
     }));
     loop {
-        let moving = a.vel.iter().any(|v| *v != 0.0) || a.store_open || matches!(a.line, app::Line::Note { .. });
+        let moving = a.vel.iter().any(|v| *v != 0.0) || a.store_open || a.busy() || matches!(a.line, app::Line::Note { .. });
         let wait = if moving { Duration::from_millis(16) } else { Duration::from_millis(120) };
         match rx.recv_timeout(wait) {
             Ok(e) => {
@@ -122,6 +124,7 @@ fn run(mut a: app::App) {
         if a.quit {
             break;
         }
+        a.poll();
         let now = Instant::now();
         let dt = (now - last).as_secs_f64().min(0.1);
         last = now;

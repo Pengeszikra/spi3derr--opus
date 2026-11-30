@@ -4,12 +4,14 @@
 // The drawing is in view.rs.
 use crate::edit::{self, Mode, Sel, Xf};
 use crate::help::{self, Help};
+use crate::library::{self, Entry};
 use crate::math::*;
 use crate::mesh::{Bounds, Mesh};
 use crate::render::{Camera, Image};
 use crate::scene::{Material, Object, Scene};
 use crate::store::Store;
 use crate::term::{Ev, Key};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 pub const MODELS: &[(&str, &str)] = &[
@@ -26,21 +28,44 @@ pub const MODELS: &[(&str, &str)] = &[
     ("stars", include_str!("../models/stars.scene.json")),
 ];
 
-/// A scene by name (one of the built-in models; part of a name is enough) or a path.
+/// The built-in model a name means: the exact name, then the start of a name, then a part of one.
+pub fn builtin_hit(q: &str) -> Option<&'static str> {
+    let q = q.to_lowercase();
+    MODELS.iter().find(|(n, _)| *n == q).or_else(|| MODELS.iter().find(|(n, _)| n.starts_with(&q))).or_else(|| MODELS.iter().find(|(n, _)| n.contains(&q))).map(|m| m.0)
+}
+
+/// A scene by name (one of the built-in models, then the model library; part of a name is enough) or a path.
 pub fn load_scene(arg: &str) -> Result<Scene, String> {
     let a = arg.trim();
     if a.contains('/') || a.ends_with(".json") || a.ends_with(".3draft") || std::path::Path::new(a).exists() {
         return Scene::load(a);
     }
     let q = a.to_lowercase();
-    let hit = MODELS.iter().find(|(n, _)| *n == q).or_else(|| MODELS.iter().find(|(n, _)| n.starts_with(&q))).or_else(|| MODELS.iter().find(|(n, _)| n.contains(&q)));
+    let hit = builtin_hit(&q).and_then(|b| MODELS.iter().find(|(n, _)| *n == b));
     let Some((name, text)) = hit else {
-        return Err(format!("no scene \"{a}\" (scenes: {})", MODELS.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")));
+        // the model library (3draft-models)
+        let (list, _) = library::catalogue().map_err(|e| format!("no scene \"{a}\" among {} ({e})", MODELS.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")))?;
+        let e = library::find(&list, a).ok_or_else(|| format!("no scene \"{a}\" (/l lists them)"))?;
+        return library_scene(e);
     };
     let j = crate::json::parse(text).map_err(|e| format!("{name}: {e}"))?;
     let mut s = Scene::from_json(&j, name)?;
     s.file = None; // (a built-in model: /w asks for a path)
     Ok(s)
+}
+
+/// A scene of the model library (it has no file here: /w asks for a path, so the cache is never written over).
+pub fn library_scene(e: &Entry) -> Result<Scene, String> {
+    let text = library::model_text(e)?;
+    let j = crate::json::parse(&text).map_err(|err| format!("{}: {err}", e.value))?;
+    let mut s = Scene::from_json(&j, e.file.as_deref().unwrap_or(&e.value))?;
+    s.file = None;
+    Ok(s)
+}
+
+/// The built-in models as entries of the list.
+pub fn builtin_entries() -> Vec<Entry> {
+    MODELS.iter().map(|(n, _)| Entry { value: n.to_string(), label: n.to_string(), kind: "built-in".into(), file: None, bytes: 0 }).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +184,21 @@ pub enum Line {
     Note { text: String, until: Instant },
 }
 
+/// The scene list (/l or /merge with no name): the built-in models and the model library, found by typing.
+pub struct Picker {
+    pub q: String,
+    pub at: usize,
+    pub top: usize,
+    /// /merge: the chosen scene's objects are added to this one
+    pub merge: bool,
+}
+
+/// What a background job (the network) brings back.
+pub enum Job {
+    Catalogue(Result<(Vec<Entry>, &'static str), String>),
+    Scene { merge: bool, result: Result<Scene, String> },
+}
+
 /// The picture as last drawn: what the pointer finds.
 pub struct Frame {
     pub img: Image,
@@ -210,6 +250,11 @@ pub struct App {
     pub last_click: Option<(usize, usize, Instant)>,
     pub size: (usize, usize),
     pub started: Instant,
+    pub picker: Option<Picker>,
+    /// the model library's catalogue, once it came, and where from (online, offline, local)
+    pub library: Option<Vec<Entry>>,
+    pub library_state: String,
+    jobs: Vec<Receiver<Job>>,
 }
 
 pub fn fold(s: &str) -> String {
@@ -274,6 +319,10 @@ impl App {
             last_click: None,
             size: (100, 30),
             started: Instant::now(),
+            picker: None,
+            library: None,
+            library_state: String::new(),
+            jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         a.fit();
@@ -1487,6 +1536,168 @@ impl App {
         }
     }
 
+    // ---- the scene list and the model library
+
+    pub fn open_picker(&mut self, merge: bool) {
+        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge });
+        if self.library.is_none() && self.jobs.is_empty() {
+            self.library_state = "the model library: loading…".into();
+            self.spawn(|| Job::Catalogue(library::catalogue()));
+        }
+        self.dirty = true;
+    }
+
+    fn spawn(&mut self, f: impl FnOnce() -> Job + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        self.jobs.push(rx);
+    }
+
+    /// Something is on its way (the main loop then wakes up often).
+    pub fn busy(&self) -> bool {
+        !self.jobs.is_empty() || self.picker.is_some()
+    }
+
+    /// The entries of the list: the built-in models, then the library's.
+    pub fn picker_entries(&self) -> Vec<Entry> {
+        let mut l = builtin_entries();
+        if let Some(lib) = &self.library {
+            l.extend(lib.iter().cloned());
+        }
+        l
+    }
+
+    pub fn picker_list(&self) -> Vec<Entry> {
+        let all = self.picker_entries();
+        let q = self.picker.as_ref().map(|p| p.q.clone()).unwrap_or_default();
+        library::filter(&all, &q).into_iter().cloned().collect()
+    }
+
+    /// A scene by name that is not a built-in one: the library's (exact, then part of a name), else part of a built-in name.
+    fn load_named(&mut self, name: String, merge: bool) {
+        self.note(format!("loading {name}…"));
+        let known = self.library.clone();
+        self.spawn(move || {
+            let result = (|| {
+                let list = match known {
+                    Some(l) => l,
+                    None => library::catalogue().map(|c| c.0).unwrap_or_default(),
+                };
+                let q = fold(&name);
+                if let Some(e) = list.iter().find(|e| fold(&e.value) == q) {
+                    return library_scene(e);
+                }
+                if let Some(b) = builtin_hit(&q) {
+                    return load_scene(b);
+                }
+                match library::find(&list, &name) {
+                    Some(e) => library_scene(e),
+                    None if list.is_empty() => Err(format!("no scene \"{name}\": the model library is not reachable (/l)")),
+                    None => Err(format!("no scene \"{name}\" (/l lists them)")),
+                }
+            })();
+            Job::Scene { merge, result }
+        });
+    }
+
+    fn load_entry(&mut self, e: Entry, merge: bool) {
+        if e.file.is_none() {
+            match load_scene(&e.value) {
+                Ok(s) => self.take_scene(s, merge),
+                Err(err) => self.note(err),
+            }
+            return;
+        }
+        self.note(format!("loading {}…", e.label));
+        self.spawn(move || Job::Scene { merge, result: library_scene(&e) });
+    }
+
+    fn take_scene(&mut self, s: Scene, merge: bool) {
+        if merge {
+            self.push_undo();
+            for m in s.palette {
+                if self.scene.material(&m.name).is_none() {
+                    self.scene.palette.push(m);
+                }
+            }
+            let n = s.objects.len();
+            self.scene.objects.extend(s.objects);
+            self.dirty = true;
+            self.note(format!("{} objects added", n));
+        } else {
+            let name = s.name.clone();
+            let n = s.objects.len();
+            let sky = s.sky.is_some();
+            self.set_scene(s);
+            if !sky && n == 0 {
+                self.note(format!("{name}: no objects here (a story or a game of the web app)"));
+            }
+        }
+    }
+
+    /// What the background jobs brought.
+    pub fn poll(&mut self) {
+        let mut done = vec![];
+        let mut i = 0;
+        while i < self.jobs.len() {
+            match self.jobs[i].try_recv() {
+                Ok(j) => {
+                    done.push(j);
+                    self.jobs.remove(i);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.jobs.remove(i);
+                }
+                Err(TryRecvError::Empty) => i += 1,
+            }
+        }
+        for j in done {
+            self.dirty = true;
+            match j {
+                Job::Catalogue(Ok((list, from))) => {
+                    self.library_state = format!("{} library scenes · {from}", list.len());
+                    self.library = Some(list);
+                }
+                Job::Catalogue(Err(e)) => self.library_state = e,
+                Job::Scene { merge, result: Ok(s) } => self.take_scene(s, merge),
+                Job::Scene { result: Err(e), .. } => self.note(e),
+            }
+        }
+    }
+
+    fn picker_key(&mut self, k: Key) {
+        let n = self.picker_list().len();
+        let page = self.size.1.saturating_sub(8).max(1);
+        let Some(p) = self.picker.as_mut() else { return };
+        match k {
+            Key::Esc => self.picker = None,
+            Key::Up => p.at = p.at.saturating_sub(1),
+            Key::Down => p.at = (p.at + 1).min(n.saturating_sub(1)),
+            Key::PageUp => p.at = p.at.saturating_sub(page),
+            Key::PageDown => p.at = (p.at + page).min(n.saturating_sub(1)),
+            Key::Home => p.at = 0,
+            Key::End => p.at = n.saturating_sub(1),
+            Key::Backspace => {
+                p.q.pop();
+                p.at = 0;
+            }
+            Key::Char(c) => {
+                p.q.push(c);
+                p.at = 0;
+            }
+            Key::Enter => {
+                let (at, merge) = (p.at, p.merge);
+                if let Some(e) = self.picker_list().into_iter().nth(at) {
+                    self.picker = None;
+                    self.load_entry(e, merge);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn command(&mut self, t: &str) {
         let mut parts = t.split_whitespace();
         let cmd = parts.next().unwrap_or("").trim_start_matches('/');
@@ -1496,7 +1707,13 @@ impl App {
             "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /q — /help commands"),
             "l" | "load" | "merge" => {
                 if arg.is_empty() {
-                    return self.note(format!("scenes: {}", MODELS.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")));
+                    return self.open_picker(cmd == "merge");
+                }
+                let a = arg.trim();
+                let builtin = MODELS.iter().any(|(n, _)| *n == a.to_lowercase()) || a.contains('/') || a.ends_with(".json") || a.ends_with(".3draft") || std::path::Path::new(a).exists();
+                if !builtin {
+                    // the library first (an exact name there beats part of a built-in name), off the drawing thread
+                    return self.load_named(a.to_string(), cmd == "merge");
                 }
                 match load_scene(&arg) {
                     Ok(s) if cmd == "merge" => {
@@ -1781,6 +1998,10 @@ impl App {
                 }
                 _ => {}
             }
+            return;
+        }
+        if self.picker.is_some() {
+            self.picker_key(k);
             return;
         }
         if self.help_on {
@@ -2124,6 +2345,78 @@ mod tests {
             a.draw(100, 32);
         }
     }
+    /// a model library in a temporary folder: an index and two scenes (one in a subfolder), as 3draft-models has them
+    fn library_fixture() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("spid3err-lib-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let bridge = include_str!("../models/bridge.scene.json");
+        std::fs::write(d.join("lark-test.3draft"), bridge.replacen('{', "{\"name\":\"LARK test\",", 1)).unwrap();
+        std::fs::write(d.join("sub/dock.3draft"), bridge).unwrap();
+        std::fs::write(
+            d.join("index.json"),
+            r#"{"format":"3draft-models","version":1,"scenes":[
+              {"value":"lark-test","label":"LARK test lander","file":"lark-test.3draft","kind":"scene"},
+              {"value":"dock","label":"Dockhand","file":"sub/dock.3draft","kind":"scene"}]}"#,
+        )
+        .unwrap();
+        std::env::set_var("SPID3ERR_LIBRARY", &d);
+        d
+    }
+    fn wait_jobs(a: &mut App) {
+        for _ in 0..500 {
+            a.poll();
+            if a.jobs.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("a job did not finish");
+    }
+
+    #[test]
+    fn load_with_no_name_lists_the_built_in_and_the_library_scenes() {
+        library_fixture();
+        let mut a = app("bridge");
+        a.command("/l");
+        assert!(a.picker.is_some());
+        wait_jobs(&mut a);
+        let all = a.picker_entries();
+        assert_eq!(all.len(), MODELS.len() + 2);
+        assert!(a.library_state.contains("2 library scenes"));
+        let g = a.draw(100, 32);
+        let text = crate::view::lines_of(&g).join("\n");
+        assert!(text.contains("load a scene") && text.contains("LARK test lander") && text.contains("globe"));
+        // typing finds, Enter opens it (off the drawing thread)
+        keys(&mut a, "dock");
+        assert_eq!(a.picker_list().len(), 1);
+        keys(&mut a, "\n");
+        assert!(a.picker.is_none());
+        wait_jobs(&mut a);
+        assert!(!a.scene.objects.is_empty());
+        assert!(a.scene.file.is_none(), "a library scene is not saved over the cache");
+        // Esc closes the list
+        a.command("/l");
+        keys(&mut a, "\x1b");
+        assert!(a.picker.is_none());
+    }
+
+    #[test]
+    fn load_by_name_finds_a_library_scene_and_merge_adds_it() {
+        library_fixture();
+        let mut a = app("globe");
+        a.command("/l lark");
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.name, "LARK test");
+        let n = a.scene.objects.len();
+        a.command("/merge dock");
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.objects.len(), 2 * n);
+        a.command("/l nothing-like-it");
+        wait_jobs(&mut a);
+        assert!(matches!(&a.line, Line::Note { text, .. } if text.contains("no scene")));
+        assert_eq!(load_scene("lark-t").unwrap().name, "LARK test");
+    }
+
     /// the cell of the picture where an object shows (its box's middle seen on the screen)
     fn cell_of(a: &App, i: usize) -> (usize, usize) {
         let fr = a.frame.as_ref().unwrap();

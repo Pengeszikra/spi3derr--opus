@@ -205,8 +205,56 @@ impl App {
         if !self.zen {
             self.status_line(&mut g, sw, ph);
         }
+        if self.picker.is_some() {
+            self.picker_panel(&mut g, cols, rows - 1);
+        }
         self.bottom_line(&mut g);
         g
+    }
+
+    /// The scene list over the picture: the built-in models and the model library, found by typing.
+    fn picker_panel(&mut self, g: &mut Grid, cols: usize, rows: usize) {
+        let list = self.picker_list();
+        let total = self.picker_entries().len();
+        let w = cols.saturating_sub(4).min(96).max(20.min(cols));
+        let h = rows.saturating_sub(2).max(5.min(rows));
+        let x0 = (cols - w) / 2;
+        let y0 = (rows - h) / 2;
+        let Some(p) = self.picker.as_mut() else { return };
+        g.fill(x0, y0, w, h, PANEL);
+        let title = format!(" {} · {} of {} · type to find · ↑ ↓ PgUp PgDn · Enter {} · Esc", if p.merge { "merge a scene" } else { "load a scene" }, list.len(), total, if p.merge { "adds it" } else { "opens it" });
+        g.text(x0, y0, &fit(&title, w), TEXT, [24, 70, 74], w);
+        let find = format!(" find: {}", p.q);
+        g.text(x0, y0 + 1, &fit(&find, w), if p.q.is_empty() { DIM } else { TEXT }, PANEL, w);
+        g.set(x0 + find.chars().count().min(w - 1), y0 + 1, Cell { fg: PANEL, bg: [230, 196, 120], ch: ' ', bold: false });
+        let list_h = h.saturating_sub(3);
+        p.at = p.at.min(list.len().saturating_sub(1));
+        if p.at < p.top {
+            p.top = p.at;
+        }
+        if list_h > 0 && p.at >= p.top + list_h {
+            p.top = p.at + 1 - list_h;
+        }
+        let name_w = (w / 3).clamp(10, 30);
+        for row in 0..list_h {
+            let Some(e) = list.get(p.top + row) else { break };
+            let on = p.top + row == p.at;
+            let (fg, bg) = if on { ([4, 20, 36], BLUE) } else { (TEXT, PANEL) };
+            let y = y0 + 2 + row;
+            g.fill(x0, y, w, 1, bg);
+            let size = if e.bytes > 0 { if e.bytes >= 1 << 20 { format!("{:.1} MB", e.bytes as f64 / 1048576.0) } else { format!("{} kB", (e.bytes + 1023) / 1024) } } else { String::new() };
+            let tail = format!("{:>9} {:>8}", e.kind, size);
+            let label = if e.label == e.value { String::new() } else { e.label.clone() };
+            let room = w.saturating_sub(name_w + tail.chars().count() + 4);
+            g.text(x0, y, &format!(" {} {}", fit(&e.value, name_w), fit(&label, room)), fg, bg, w);
+            let kind_fg = if on { fg } else if e.file.is_none() { TEAL } else { DIM };
+            g.text(x0 + w - tail.chars().count() - 1, y, &tail, kind_fg, bg, tail.chars().count());
+        }
+        if list.is_empty() {
+            g.text(x0, y0 + 2, &fit(" nothing found", w), DIM, PANEL, w);
+        }
+        let state = if self.library_state.is_empty() { " built-in models".to_string() } else { format!(" built-in models + {}", self.library_state) };
+        g.text(x0, y0 + h - 1, &fit(&state, w), DIM, [34, 37, 43], w);
     }
 
     pub fn look(&self) -> Look {

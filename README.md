@@ -30,6 +30,9 @@ Inside: **?** is the help (markdown, in colour), **Enter** opens the box for a n
   **E** extrude, **F** fill, **N** flip, **Shift+X** delete. Q on empty space makes a 1 m cube to edit.
 - **Markdown**: `--md` (files, stdin, code files as one coloured block, PNG/GIF pictures in half blocks, `--plain`),
   the help panel and `/md file` all use the same reader and code colours as spider-paint's `src/md`.
+- **Scenes**: `/l` alone opens a list of the built-in models and the shared model library
+  [3draft-models](https://github.com/Pengeszikra/3draft-models) (fetched with the system's `curl`, kept in
+  `~/.cache/spid3err/3draft-models` for offline use); type to find, Enter opens. `/l lark` or `spid3err UP-Explorer-deployed` load one by name.
 - **Commands**: `/l` `/merge` `/new` `/w` `/ls` `/fit` `/view` `/rot` `/mat` `/fov` `/outline` `/store` `/keep` `/md`
   `/help word` `/q`, with a history (↑ ↓) kept between runs.
 

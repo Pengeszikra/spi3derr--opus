@@ -5,8 +5,8 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 
 | Command | Action |
 |---|---|
-| `/l name`, `/load name` | Load a scene: a built-in one (part of the name is enough) or a `.3draft` / `.scene.json` file. `/l` alone lists them |
-| `/merge name` | Add a scene's objects to this one |
+| `/l name`, `/load name` | Load a scene: a built-in one, one of the model library [3draft-models](https://github.com/Pengeszikra/3draft-models) (part of the name is enough), or a `.3draft` / `.scene.json` file. `/l` alone opens the **scene list**: type to find, ↑ ↓ PgUp PgDn, Enter opens, Esc closes. The library is fetched with `curl` and kept (`~/.cache/spid3err/3draft-models`), so a scene seen once opens offline; `SPID3ERR_LIBRARY=dir` uses a local checkout |
+| `/merge name` | Add a scene's objects to this one (`/merge` alone: the scene list) |
 | `/new [name]` | An empty scene |
 | `/w [file]`, `/save` | Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`) |
 | `/ls` | The objects' names |
